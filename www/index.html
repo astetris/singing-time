@@ -25,8 +25,8 @@
 
   <div id="dropOverlay" class="drop-overlay hidden">
     <div class="drop-box">
-      <div class="drop-icon">📦🎵</div>
-      <h2>ZIP・音楽・動画・歌詞をドロップ</h2>
+      <div class="drop-icon">🎵🎬📦</div>
+      <h2>MP3・AAC・MP4・ZIP・歌詞をドロップ</h2>
     </div>
   </div>
 
@@ -54,15 +54,16 @@
       </div>
     </div>
     <div class="header-actions">
-      <button id="btnImportZip" class="btn btn-primary">📦 ZIP</button>
-      <button id="btnImportFiles" class="btn btn-secondary">➕ 追加</button>
+      <button id="btnImportFiles" class="btn btn-primary" title="MP3 / AAC / MP4 / M4A / WAV / ZIP等を読み込み">🎵 曲・動画</button>
+      <button id="btnImportZip" class="btn btn-secondary" title="ZIPや複数ファイルを一括読み込み">📦 ZIP</button>
       <button id="btnSleepTimer" class="icon-btn" title="スリープタイマー">🌙<span id="sleepBadge" class="badge hidden"></span></button>
       <button id="btnExportZip" class="icon-btn" title="現在のリストをZIP保存">💾</button>
       <button id="btnStorageModal" class="icon-btn" title="設定・アップデート">⚙️</button>
     </div>
-    <input type="file" id="zipInput" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden />
-    <input type="file" id="fileInput" accept="audio/*,video/*,.lrc,.txt,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.flac,.aac" multiple hidden />
-    <input type="file" id="lyricsInput" accept=".lrc,.txt" hidden />
+    <!-- AndroidのファイルピッカーでAAC/MP3/MP4/ZIPがグレーアウトしないようaccept制限を解除 -->
+    <input type="file" id="zipInput" multiple hidden />
+    <input type="file" id="fileInput" multiple hidden />
+    <input type="file" id="lyricsInput" hidden />
   </header>
 
   <div class="app-layout">
@@ -113,8 +114,8 @@
               <canvas id="visualizerCanvas"></canvas>
               <div class="now-playing-overlay">
                 <div id="stageBadge" class="stage-badge">READY</div>
-                <h2 id="stageTitle">ZIPまたは曲を読み込んでください</h2>
-                <p id="stageMeta">バックグラウンド連続再生・ホーム画面ウィジェット対応</p>
+                <h2 id="stageTitle">曲・動画・ZIPを読み込んでください</h2>
+                <p id="stageMeta">MP3 / AAC / M4A / WAV / FLAC / OGG / MP4 / WebM / MOV / ZIP 対応</p>
               </div>
             </div>
           </div>
@@ -222,7 +223,7 @@
                 </div>
               </div>
               <div id="lyricsDisplay" class="lyrics-display">
-                <p class="lyrics-empty">ZIP内に同名 .lrc/.txt を入れると自動表示されます。<br>「読込」や「編集」から手動追加も可能です。</p>
+                <p class="lyrics-empty">ZIP内や同時選択した同名 .lrc/.txt を自動表示します。<br>「読込」や「編集」から手動追加も可能です。</p>
               </div>
               <div id="lyricsEditorWrap" class="lyrics-editor-wrap hidden">
                 <textarea id="lyricsTextarea" placeholder="[00:12.50]ここに歌詞を入力"></textarea>
@@ -238,7 +239,6 @@
 
         <!-- TAB 3: イントロドン (曲当てクイズ) -->
         <div id="tab-quiz" class="tab-panel">
-          <!-- 設定画面 -->
           <div id="quizSetupView" class="quiz-box">
             <div class="quiz-header-row">
               <div>
@@ -313,7 +313,6 @@
             <button id="btnQuizStart" class="btn btn-primary quiz-start-btn">🎵 イントロドン開始！</button>
           </div>
 
-          <!-- プレイ画面 -->
           <div id="quizPlayView" class="quiz-box hidden">
             <div class="quiz-hud">
               <span id="quizProgressBadge" class="stage-badge" style="margin:0;">Q1 / 10</span>
@@ -335,7 +334,6 @@
               </div>
             </div>
 
-            <!-- 早押しボタンエリア -->
             <div id="quizBuzzerWrap" class="quiz-buzzer-wrap hidden">
               <button id="btnQuizBuzzer" class="quiz-buzzer-btn">
                 <span>🚨</span>
@@ -344,10 +342,8 @@
               </button>
             </div>
 
-            <!-- 4択ボタンエリア -->
             <div id="quizChoicesWrap" class="quiz-choices-grid hidden"></div>
 
-            <!-- 自己採点モードエリア -->
             <div id="quizSelfWrap" class="quiz-self-wrap hidden">
               <button id="btnQuizShowSelfAnswer" class="btn btn-primary" style="width:100%; padding:13px;">👀 答えを見る</button>
               <div id="quizSelfJudgeRow" class="quiz-self-judge hidden">
@@ -356,7 +352,6 @@
               </div>
             </div>
 
-            <!-- 正解発表＆次へパネル -->
             <div id="quizRevealBox" class="quiz-reveal-box hidden">
               <div id="quizJudgeTitle" class="quiz-judge-title">⭕ 正解！</div>
               <div id="quizAnswerName" class="quiz-answer-name"></div>
@@ -368,7 +363,6 @@
             </div>
           </div>
 
-          <!-- 結果画面 -->
           <div id="quizResultView" class="quiz-box hidden">
             <div class="quiz-result-hero">
               <div id="quizNewRecordBadge" class="stage-badge hidden">🎉 NEW HIGH SCORE!</div>
@@ -418,7 +412,7 @@
         <div id="tab-convert" class="tab-panel">
           <div class="convert-box">
             <h3>🔄 拡張子変換・動画から音声抽出・共有</h3>
-            <p class="muted">端末の Downloads/SingingTime フォルダへの直接保存や、Android共有シートでの送信に対応しています。</p>
+            <p class="muted">MP4等の動画から音声ファイル（MP3/WAV等）への抽出や、AAC・M4Aの形式変換＆共有ができます。</p>
 
             <div class="form-grid">
               <div class="form-group">
@@ -483,7 +477,7 @@
         </div>
         <div id="trackListContainer" class="track-list">
           <div class="empty-state">
-            <p>「📦 ZIP」または「➕ 追加」から曲や動画を取り込んでください。</p>
+            <p>「🎵 曲・動画」または「📦 ZIP」から、MP3・AAC・MP4・WAV・ZIPなどをまとめて読み込めます。</p>
           </div>
         </div>
       </section>

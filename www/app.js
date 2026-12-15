@@ -21,9 +21,71 @@
     } catch {}
   }
 
-  const AUDIO_EXTS = ['mp3', 'wav', 'ogg', 'm4a', 'flac', 'aac', 'opus', 'wma'];
-  const VIDEO_EXTS = ['mp4', 'webm', 'mov', 'm4v', 'ogv', 'mkv'];
+  // 対応拡張子（音声・動画・歌詞を幅広く網羅）
+  const AUDIO_EXTS = [
+    'mp3', 'aac', 'm4a', 'wav', 'ogg', 'oga', 'flac', 'opus',
+    'wma', 'amr', 'aif', 'aiff', 'mp2', 'mpga', 'weba', 'm4b', 'caf', 'adts'
+  ];
+  const VIDEO_EXTS = [
+    'mp4', 'm4v', 'webm', 'mov', 'mkv', 'ogv', 'avi', '3gp', '3gpp', 'mpeg', 'mpg', 'ts'
+  ];
   const LYRIC_EXTS = ['lrc', 'txt'];
+
+  const MIME_BY_EXT = {
+    mp3: 'audio/mpeg',
+    mpga: 'audio/mpeg',
+    mp2: 'audio/mpeg',
+    aac: 'audio/aac',
+    adts: 'audio/aac',
+    m4a: 'audio/mp4',
+    m4b: 'audio/mp4',
+    wav: 'audio/wav',
+    ogg: 'audio/ogg',
+    oga: 'audio/ogg',
+    flac: 'audio/flac',
+    opus: 'audio/opus',
+    weba: 'audio/webm',
+    amr: 'audio/amr',
+    aif: 'audio/aiff',
+    aiff: 'audio/aiff',
+    wma: 'audio/x-ms-wma',
+    caf: 'audio/x-caf',
+    mp4: 'video/mp4',
+    m4v: 'video/mp4',
+    webm: 'video/webm',
+    mov: 'video/quicktime',
+    mkv: 'video/x-matroska',
+    ogv: 'video/ogg',
+    avi: 'video/x-msvideo',
+    '3gp': 'video/3gpp',
+    '3gpp': 'video/3gpp',
+    mpeg: 'video/mpeg',
+    mpg: 'video/mpeg',
+    ts: 'video/mp2t'
+  };
+
+  const EXT_BY_MIME = {
+    'audio/mpeg': 'mp3',
+    'audio/mp3': 'mp3',
+    'audio/aac': 'aac',
+    'audio/aacp': 'aac',
+    'audio/x-aac': 'aac',
+    'audio/mp4': 'm4a',
+    'audio/x-m4a': 'm4a',
+    'audio/wav': 'wav',
+    'audio/x-wav': 'wav',
+    'audio/ogg': 'ogg',
+    'audio/flac': 'flac',
+    'audio/opus': 'opus',
+    'audio/webm': 'weba',
+    'audio/amr': 'amr',
+    'video/mp4': 'mp4',
+    'video/webm': 'webm',
+    'video/quicktime': 'mov',
+    'video/x-matroska': 'mkv',
+    'video/3gpp': '3gp'
+  };
+
   const EQ_FREQS = [32, 64, 125, 250, 500, 1000, 2000, 4000, 8000, 16000];
   const EQ_PRESETS = {
     flat:      [0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
@@ -243,7 +305,7 @@
     el.className = 'toast';
     el.textContent = msg;
     $('toastContainer').appendChild(el);
-    setTimeout(() => el.remove(), 3500);
+    setTimeout(() => el.remove(), 3600);
   }
 
   function formatTime(sec) {
@@ -252,12 +314,42 @@
   }
 
   function getExt(filename) {
-    const parts = filename.split('.');
+    const base = String(filename || '').split('/').pop();
+    const parts = base.split('.');
     return parts.length > 1 ? parts.pop().toLowerCase() : '';
   }
 
   function stripExt(filename) {
-    return filename.split('/').pop().replace(/\.[^/.]+$/, '');
+    return String(filename || '名称未設定').split('/').pop().replace(/\.[^/.]+$/, '');
+  }
+
+  function guessMimeType(ext, isVideo, originalType = '') {
+    if (originalType && (originalType.startsWith('audio/') || originalType.startsWith('video/'))) {
+      return originalType;
+    }
+    if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
+    return isVideo ? 'video/mp4' : 'audio/mpeg';
+  }
+
+  function classifyMediaFile(fileName, mimeType = '') {
+    const ext = getExt(fileName);
+    const mime = String(mimeType || '').toLowerCase();
+
+    if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') {
+      return { kind: 'zip', ext: 'zip' };
+    }
+    if (LYRIC_EXTS.includes(ext) || mime === 'text/plain') {
+      return { kind: 'lyric', ext: ext || 'txt' };
+    }
+    if (VIDEO_EXTS.includes(ext) || mime.startsWith('video/')) {
+      const resolvedExt = ext || EXT_BY_MIME[mime] || 'mp4';
+      return { kind: 'video', ext: resolvedExt, mime: guessMimeType(resolvedExt, true, mime) };
+    }
+    if (AUDIO_EXTS.includes(ext) || mime.startsWith('audio/')) {
+      const resolvedExt = ext || EXT_BY_MIME[mime] || 'mp3';
+      return { kind: 'audio', ext: resolvedExt, mime: guessMimeType(resolvedExt, false, mime) };
+    }
+    return { kind: 'unknown', ext };
   }
 
   function genId() {
@@ -434,7 +526,7 @@
       return toast('4択・早押しモードは対象リストに2曲以上必要です（自己採点なら1曲からOK）');
     }
     if (pool.length < 1) {
-      return toast('出題できる曲がありません。先にZIPまたは曲を読み込んでください');
+      return toast('出題できる曲がありません。先に曲・動画・ZIPを読み込んでください');
     }
 
     await initAudioGraph();
@@ -485,7 +577,6 @@
     q.listenFull = false;
     q.elapsedSec = 0;
 
-    // 再生開始位置計算
     const dur = track.duration || 0;
     if (q.startPos === 'random' && dur > 15) {
       const minStart = dur * 0.2;
@@ -496,7 +587,6 @@
     }
     q.clipEnd = q.clipSec > 0 ? (q.clipStart + q.clipSec) : null;
 
-    // HUD更新
     $('quizProgressBadge').textContent = q.totalQuestions > 0
       ? `Q${q.index + 1} / ${q.totalQuestions}`
       : `Q${q.index + 1} (エンドレス)`;
@@ -513,7 +603,6 @@
     $('btnQuizExtend').classList.toggle('hidden', q.clipSec <= 0);
     $('btnQuizGiveUp').classList.remove('hidden');
 
-    // モード別UI切替
     $('quizBuzzerWrap').classList.toggle('hidden', q.mode !== 'buzzer');
     $('quizChoicesWrap').classList.toggle('hidden', q.mode !== 'choice4');
     $('quizSelfWrap').classList.toggle('hidden', q.mode !== 'self');
@@ -529,7 +618,6 @@
     applyQuizSpoilersMask(true);
     await playQuizAudioClip(q.clipStart, q.clipEnd);
 
-    // 経過タイマー開始
     clearInterval(q.timerInterval);
     q.questionStartMs = performance.now();
     q.timerInterval = setInterval(() => {
@@ -637,11 +725,7 @@
       q.combo = 0;
     }
 
-    q.records.push({
-      track: q.currentTrack,
-      correct: isCorrect,
-      time: q.elapsedSec
-    });
+    q.records.push({ track: q.currentTrack, correct: isCorrect, time: q.elapsedSec });
 
     $('quizScoreVal').textContent = q.score;
     $('quizComboVal').textContent = q.combo;
@@ -1046,61 +1130,118 @@
     return (bestLag === -1 || bestCorr < 0.01) ? null : rate / bestLag;
   }
 
-  async function handleZipFiles(files) {
-    let added = 0, lyricCount = 0;
-    const tempLyrics = {};
+  // ==========================================
+  // 統合ファイル読み込み（ZIP・MP3・AAC・MP4・歌詞を混在OK）
+  // ==========================================
+  async function handleUnifiedFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    let addedAudio = 0;
+    let addedVideo = 0;
+    let addedLyrics = 0;
+    let skipped = 0;
+
+    const directLyricsByBase = {};
+    const standaloneLyrics = [];
+    const addedTracksInBatch = [];
+    const zipFiles = [];
+
+    // 1) まず直指定の歌詞ファイルとZIPを仕分け
     for (const file of files) {
-      toast(`📦 ${file.name} を展開中...`);
+      const info = classifyMediaFile(file.name, file.type);
+      if (info.kind === 'zip') {
+        zipFiles.push(file);
+      } else if (info.kind === 'lyric') {
+        const text = await file.text();
+        directLyricsByBase[stripExt(file.name).toLowerCase()] = text;
+        standaloneLyrics.push({ name: file.name, text });
+        addedLyrics++;
+      } else if (info.kind === 'audio' || info.kind === 'video') {
+        const isVideo = info.kind === 'video';
+        const typedBlob = (file.type && (file.type.startsWith('audio/') || file.type.startsWith('video/')))
+          ? file
+          : new Blob([file], { type: info.mime });
+        const displayFileName = getExt(file.name) ? file.name : `${file.name}.${info.ext}`;
+        const track = await registerTrack(typedBlob, displayFileName, info.ext, isVideo, '');
+        addedTracksInBatch.push(track);
+        if (isVideo) addedVideo++;
+        else addedAudio++;
+      } else {
+        skipped++;
+      }
+    }
+
+    // 同時選択された曲と同名の歌詞ファイルを自動紐付け
+    for (const track of addedTracksInBatch) {
+      const key = track.name.toLowerCase();
+      if (directLyricsByBase[key]) {
+        state.lyricsMap[track.id] = directLyricsByBase[key];
+      }
+    }
+
+    // 歌詞ファイル単独で読み込んだ場合は、再生中の曲へセット
+    if (addedTracksInBatch.length === 0 && zipFiles.length === 0 && standaloneLyrics.length > 0 && state.currentTrackId) {
+      state.lyricsMap[state.currentTrackId] = standaloneLyrics[0].text;
+      saveMeta();
+      renderLyricsForCurrent();
+      renderTrackList();
+      toast(`📜 歌詞「${standaloneLyrics[0].name}」を再生中の曲に設定しました`);
+      return;
+    }
+
+    // 2) ZIPファイルがあれば中身を展開（MP3/AAC/MP4/MOV/LRCすべて対応）
+    for (const zfile of zipFiles) {
+      toast(`📦 ${zfile.name} を展開中...`);
       try {
-        const zip = await JSZip.loadAsync(file, { decodeFileName: decodeZipFileName });
+        const zip = await JSZip.loadAsync(zfile, { decodeFileName: decodeZipFileName });
         const entries = Object.values(zip.files).filter((f) => !f.dir && !f.name.startsWith('__MACOSX'));
+        const zipLyrics = {};
+
         for (const entry of entries) {
-          if (LYRIC_EXTS.includes(getExt(entry.name))) {
-            tempLyrics[stripExt(entry.name).toLowerCase()] = await entry.async('string');
-            lyricCount++;
+          const info = classifyMediaFile(entry.name, '');
+          if (info.kind === 'lyric') {
+            zipLyrics[stripExt(entry.name).toLowerCase()] = await entry.async('string');
+            addedLyrics++;
           }
         }
-        for (const entry of entries) {
-          const ext = getExt(entry.name);
-          const isAudio = AUDIO_EXTS.includes(ext), isVideo = VIDEO_EXTS.includes(ext);
-          if (!isAudio && !isVideo) continue;
-          const rawBlob = await entry.async('blob');
-          const mime = isVideo ? `video/${ext === 'mov' ? 'mp4' : ext}` : `audio/${ext === 'mp3' ? 'mpeg' : ext}`;
-          const track = await registerTrack(new Blob([rawBlob], { type: mime }), entry.name.split('/').pop(), ext, isVideo, file.name);
-          const base = stripExt(entry.name).toLowerCase();
-          if (tempLyrics[base]) state.lyricsMap[track.id] = tempLyrics[base];
-          added++;
-        }
-      } catch { toast(`❌ ${file.name} の読込失敗`); }
-    }
-    saveMeta(); renderAll();
-    toast(`✅ ${added}曲${lyricCount ? `・歌詞${lyricCount}件` : ''}を読み込みました`);
-    if (added > 0 && !state.currentTrackId && !state.quiz.active) playTrack(state.tracks[0].id);
-  }
 
-  async function handleDirectFiles(files) {
-    let added = 0; const zips = [];
-    for (const file of files) {
-      const ext = getExt(file.name);
-      if (ext === 'zip') { zips.push(file); continue; }
-      if (LYRIC_EXTS.includes(ext)) {
-        if (state.currentTrackId) {
-          state.lyricsMap[state.currentTrackId] = await file.text();
-          saveMeta(); renderLyricsForCurrent(); renderTrackList();
-          toast('📜 歌詞を設定しました');
+        for (const entry of entries) {
+          const info = classifyMediaFile(entry.name, '');
+          if (info.kind !== 'audio' && info.kind !== 'video') continue;
+          const isVideo = info.kind === 'video';
+          const rawBlob = await entry.async('blob');
+          const typedBlob = new Blob([rawBlob], { type: info.mime });
+          const cleanName = entry.name.split('/').pop();
+          const track = await registerTrack(typedBlob, cleanName, info.ext, isVideo, zfile.name);
+          const base = stripExt(cleanName).toLowerCase();
+          if (zipLyrics[base]) state.lyricsMap[track.id] = zipLyrics[base];
+          else if (directLyricsByBase[base]) state.lyricsMap[track.id] = directLyricsByBase[base];
+          addedTracksInBatch.push(track);
+          if (isVideo) addedVideo++;
+          else addedAudio++;
         }
-        continue;
+      } catch (err) {
+        console.error(err);
+        toast(`❌ ${zfile.name} の展開に失敗しました`);
       }
-      const isVideo = VIDEO_EXTS.includes(ext) || file.type.startsWith('video/');
-      const isAudio = AUDIO_EXTS.includes(ext) || file.type.startsWith('audio/');
-      if (!isAudio && !isVideo) continue;
-      await registerTrack(file, file.name, ext || (isVideo ? 'mp4' : 'mp3'), isVideo, '');
-      added++;
     }
-    if (zips.length) await handleZipFiles(zips);
-    if (added > 0) {
-      saveMeta(); renderAll(); toast(`✅ ${added}件を追加しました`);
-      if (!state.currentTrackId && state.tracks.length && !state.quiz.active) playTrack(state.tracks[0].id);
+
+    const totalAdded = addedAudio + addedVideo;
+    if (totalAdded > 0) {
+      saveMeta();
+      renderAll();
+      const parts = [];
+      if (addedAudio > 0) parts.push(`音声${addedAudio}件`);
+      if (addedVideo > 0) parts.push(`動画${addedVideo}件`);
+      if (addedLyrics > 0) parts.push(`歌詞${addedLyrics}件`);
+      if (skipped > 0) parts.push(`非対応${skipped}件スキップ`);
+      toast(`✅ ${parts.join('・')}を読み込みました`);
+      if (!state.currentTrackId && !state.quiz.active && addedTracksInBatch.length > 0) {
+        playTrack(addedTracksInBatch[0].id);
+      }
+    } else if (skipped > 0) {
+      toast('⚠️ 対応する音声・動画・ZIPファイルが見つかりませんでした');
     }
   }
 
@@ -1530,7 +1671,7 @@
     const list = getVisibleTracks();
     $('visibleCount').textContent = `${list.length} 件`;
     const box = $('trackListContainer'); box.innerHTML = '';
-    if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。</p></div>'; return; }
+    if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」から読み込んでください。</p></div>'; return; }
 
     list.forEach((track) => {
       const isP = !state.quiz.active && track.id === state.currentTrackId;
@@ -1715,16 +1856,17 @@
     $('brandVersionSub').textContent = `v${installedVersion}`;
     $('brandLogoTrigger').onclick = handleLogoTap;
 
+    // どちらのボタンからでも ZIP / MP3 / AAC / MP4 / 歌詞をすべて読み込み可能
     $('btnImportZip').onclick = () => $('zipInput').click();
     $('btnImportFiles').onclick = () => $('fileInput').click();
-    $('zipInput').onchange = (e) => { if (e.target.files.length) handleZipFiles(e.target.files); e.target.value = ''; };
-    $('fileInput').onchange = (e) => { if (e.target.files.length) handleDirectFiles(e.target.files); e.target.value = ''; };
+    $('zipInput').onchange = (e) => { if (e.target.files.length) handleUnifiedFiles(e.target.files); e.target.value = ''; };
+    $('fileInput').onchange = (e) => { if (e.target.files.length) handleUnifiedFiles(e.target.files); e.target.value = ''; };
 
     let dc = 0;
     window.addEventListener('dragenter', (e) => { e.preventDefault(); dc++; $('dropOverlay').classList.remove('hidden'); });
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('dragleave', (e) => { e.preventDefault(); if (--dc <= 0) { dc = 0; $('dropOverlay').classList.add('hidden'); } });
-    window.addEventListener('drop', (e) => { e.preventDefault(); dc = 0; $('dropOverlay').classList.add('hidden'); if (e.dataTransfer.files.length) handleDirectFiles(e.dataTransfer.files); });
+    window.addEventListener('drop', (e) => { e.preventDefault(); dc = 0; $('dropOverlay').classList.add('hidden'); if (e.dataTransfer.files.length) handleUnifiedFiles(e.dataTransfer.files); });
 
     $('btnMenuToggle').onclick = () => $('sidebar').classList.toggle('open');
     document.querySelectorAll('.sidebar .nav-item[data-list]').forEach((b) => { b.onclick = () => selectList(b.dataset.list); });
@@ -1817,7 +1959,6 @@
     mediaEl.onpause = () => { $('btnPlayPause').textContent = '▶'; syncNativePlaybackState(false); };
     mediaEl.ontimeupdate = () => {
       if (!isFinite(mediaEl.duration)) return;
-      // イントロドン再生秒数リミット
       if (state.quiz.active) {
         if (!state.quiz.listenFull && state.quiz.clipEnd !== null && mediaEl.currentTime >= state.quiz.clipEnd) {
           mediaEl.pause();
@@ -1874,7 +2015,9 @@
     $('btnImportLyrics').onclick = () => $('lyricsInput').click();
     $('lyricsInput').onchange = async (e) => {
       const f = e.target.files[0]; if (!f || !state.currentTrackId) return;
-      state.lyricsMap[state.currentTrackId] = await f.text(); saveMeta(); renderLyricsForCurrent(); renderTrackList(); e.target.value = '';
+      state.lyricsMap[state.currentTrackId] = await f.text(); saveMeta(); renderLyricsForCurrent(); renderTrackList();
+      toast(`📜 歌詞「${f.name}」を読み込みました`);
+      e.target.value = '';
     };
     $('btnEditLyrics').onclick = () => {
       if (!state.currentTrackId) return toast('曲を選択してください');
