@@ -9,6 +9,7 @@ github_repo = os.environ.get('GITHUB_REPO', 'singing-time')
 admin_pass = os.environ.get('ADMIN_PASSCODE', '1234')
 has_keystore = os.path.exists('android/app/release.keystore')
 
+# 1. www/app-config.js へビルドバージョンを反映
 config_js = (
     'window.SINGING_TIME_CONFIG = {\n'
     f'  appVersion: "{version_name}",\n'
@@ -21,12 +22,14 @@ config_js = (
 with open('www/app-config.js', 'w', encoding='utf-8') as f:
     f.write(config_js)
 
+# 2. Javaファイルをコピー
 java_dest_dir = 'android/app/src/main/java/com/aste/singingtime'
 os.makedirs(java_dest_dir, exist_ok=True)
 for fname in os.listdir('android-custom/java'):
     if fname.endswith('.java'):
         shutil.copyfile(os.path.join('android-custom/java', fname), os.path.join(java_dest_dir, fname))
 
+# 3. リソース（アイコン・ウィジェット・通知等）をコピー
 res_src = 'android-custom/res'
 res_dst = 'android/app/src/main/res'
 for root, _, files in os.walk(res_src):
@@ -36,6 +39,7 @@ for root, _, files in os.walk(res_src):
     for fn in files:
         shutil.copyfile(os.path.join(root, fn), os.path.join(target_dir, fn))
 
+# 4. AndroidManifest.xml へ権限・サービス・ウィジェット登録
 manifest_path = 'android/app/src/main/AndroidManifest.xml'
 with open(manifest_path, 'r', encoding='utf-8') as f:
     manifest = f.read()
@@ -84,6 +88,7 @@ if 'MediaPlaybackService' not in manifest:
 with open(manifest_path, 'w', encoding='utf-8') as f:
     f.write(manifest)
 
+# 5. android/app/build.gradle にバージョンと固定署名設定を安全に注入
 gradle_path = 'android/app/build.gradle'
 with open(gradle_path, 'r', encoding='utf-8') as f:
     gradle = f.read()
@@ -92,6 +97,14 @@ gradle = re.sub(r'versionCode\s+\d+', f'versionCode {version_code}', gradle)
 gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', gradle)
 
 if has_keystore and 'signingConfigs' not in gradle:
+    # 先に buildTypes 内の release { だけに signingConfig を差し込む
+    gradle = re.sub(
+        r'(buildTypes\s*\{\s*release\s*\{)',
+        r'\1\n            signingConfig signingConfigs.release',
+        gradle,
+        count=1,
+    )
+    # そのあとで buildTypes { の直前に signingConfigs ブロックを追加する
     signing_block = (
         '    signingConfigs {\n'
         '        release {\n'
@@ -104,12 +117,6 @@ if has_keystore and 'signingConfigs' not in gradle:
         '    buildTypes {'
     )
     gradle = gradle.replace('buildTypes {', signing_block, 1)
-    gradle = re.sub(
-        r'(release\s*\{)',
-        r'\1\n            signingConfig signingConfigs.release',
-        gradle,
-        count=1,
-    )
 
 with open(gradle_path, 'w', encoding='utf-8') as f:
     f.write(gradle)
