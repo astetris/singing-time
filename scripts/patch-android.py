@@ -1,0 +1,117 @@
+import os
+import re
+import shutil
+
+version_name = os.environ.get('APP_VERSION', '1.0.1')
+version_code = int(os.environ.get('BUILD_NUMBER', '1'))
+github_owner = os.environ.get('GITHUB_OWNER', '')
+github_repo = os.environ.get('GITHUB_REPO', 'singing-time')
+admin_pass = os.environ.get('ADMIN_PASSCODE', '1234')
+has_keystore = os.path.exists('android/app/release.keystore')
+
+config_js = (
+    'window.SINGING_TIME_CONFIG = {\n'
+    f'  appVersion: "{version_name}",\n'
+    f'  versionCode: {version_code},\n'
+    f'  githubOwner: "{github_owner}",\n'
+    f'  githubRepo: "{github_repo}",\n'
+    f'  defaultAdminPasscode: "{admin_pass}"\n'
+    '};\n'
+)
+with open('www/app-config.js', 'w', encoding='utf-8') as f:
+    f.write(config_js)
+
+java_dest_dir = 'android/app/src/main/java/com/aste/singingtime'
+os.makedirs(java_dest_dir, exist_ok=True)
+for fname in os.listdir('android-custom/java'):
+    if fname.endswith('.java'):
+        shutil.copyfile(os.path.join('android-custom/java', fname), os.path.join(java_dest_dir, fname))
+
+res_src = 'android-custom/res'
+res_dst = 'android/app/src/main/res'
+for root, _, files in os.walk(res_src):
+    rel = os.path.relpath(root, res_src)
+    target_dir = os.path.join(res_dst, rel)
+    os.makedirs(target_dir, exist_ok=True)
+    for fn in files:
+        shutil.copyfile(os.path.join(root, fn), os.path.join(target_dir, fn))
+
+manifest_path = 'android/app/src/main/AndroidManifest.xml'
+with open(manifest_path, 'r', encoding='utf-8') as f:
+    manifest = f.read()
+
+permissions = [
+    '<uses-permission android:name="android.permission.INTERNET" />',
+    '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
+    '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
+    '<uses-permission android:name="android.permission.WAKE_LOCK" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE" />',
+    '<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />',
+    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+]
+for perm in permissions:
+    if perm not in manifest:
+        manifest = manifest.replace('</manifest>', f'    {perm}\n</manifest>')
+
+if 'android:usesCleartextTraffic="true"' not in manifest:
+    manifest = manifest.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+
+components_xml = (
+    '\n        <service\n'
+    '            android:name=".MediaPlaybackService"\n'
+    '            android:enabled="true"\n'
+    '            android:exported="false"\n'
+    '            android:foregroundServiceType="mediaPlayback" />\n'
+    '\n        <receiver\n'
+    '            android:name=".SingingTimeWidgetProvider"\n'
+    '            android:exported="true"\n'
+    '            android:label="シンギング タイム">\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />\n'
+    '                <action android:name="com.aste.singingtime.WIDGET_PREV" />\n'
+    '                <action android:name="com.aste.singingtime.WIDGET_PLAY_PAUSE" />\n'
+    '                <action android:name="com.aste.singingtime.WIDGET_NEXT" />\n'
+    '            </intent-filter>\n'
+    '            <meta-data\n'
+    '                android:name="android.appwidget.provider"\n'
+    '                android:resource="@xml/singing_time_widget_info" />\n'
+    '        </receiver>\n'
+)
+
+if 'MediaPlaybackService' not in manifest:
+    manifest = manifest.replace('</application>', components_xml + '    </application>', 1)
+
+with open(manifest_path, 'w', encoding='utf-8') as f:
+    f.write(manifest)
+
+gradle_path = 'android/app/build.gradle'
+with open(gradle_path, 'r', encoding='utf-8') as f:
+    gradle = f.read()
+
+gradle = re.sub(r'versionCode\s+\d+', f'versionCode {version_code}', gradle)
+gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', gradle)
+
+if has_keystore and 'signingConfigs' not in gradle:
+    signing_block = (
+        '    signingConfigs {\n'
+        '        release {\n'
+        '            storeFile file("release.keystore")\n'
+        '            storePassword System.getenv("KEY_STORE_PASSWORD")\n'
+        '            keyAlias System.getenv("KEY_ALIAS")\n'
+        '            keyPassword System.getenv("KEY_PASSWORD")\n'
+        '        }\n'
+        '    }\n'
+        '    buildTypes {'
+    )
+    gradle = gradle.replace('buildTypes {', signing_block, 1)
+    gradle = re.sub(
+        r'(release\s*\{)',
+        r'\1\n            signingConfig signingConfigs.release',
+        gradle,
+        count=1,
+    )
+
+with open(gradle_path, 'w', encoding='utf-8') as f:
+    f.write(gradle)
+
+print(f'✅ Androidパッチ適用完了: v{version_name} (code={version_code}, signed={has_keystore})')

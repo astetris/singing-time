@@ -1,0 +1,13 @@
+{
+  "announcement": {
+    "enabled": false,
+    "text": "",
+    "type": "info"
+  },
+  "maintenance": {
+    "enabled": false,
+    "message": "現在メンテナンス中です。完了までしばらくお待ちください。"
+  },
+  "minRequiredVersion": "1.0.0",
+  "updatedAt": ""
+}

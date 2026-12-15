@@ -1,0 +1,201 @@
+package com.aste.singingtime;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.media.AudioManager;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.PowerManager;
+
+import androidx.core.app.NotificationCompat;
+
+public class MediaPlaybackService extends Service {
+    public static final String CHANNEL_ID = "singing_time_playback_ch";
+    public static final int NOTIF_ID = 7001;
+
+    public static final String ACTION_UPDATE = "com.aste.singingtime.ACTION_UPDATE";
+    public static final String ACTION_CMD_PREV = "com.aste.singingtime.CMD_PREV";
+    public static final String ACTION_CMD_PLAY_PAUSE = "com.aste.singingtime.CMD_PLAY_PAUSE";
+    public static final String ACTION_CMD_NEXT = "com.aste.singingtime.CMD_NEXT";
+    public static final String ACTION_CMD_STOP = "com.aste.singingtime.CMD_STOP";
+
+    public static volatile boolean isPlayingNow = false;
+
+    private String currentTitle = "シンギング タイム";
+    private String currentSub = "バックグラウンド再生待機中";
+    private PowerManager.WakeLock wakeLock;
+    private boolean noisyRegistered = false;
+
+    private final BroadcastReceiver noisyReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) {
+                MainActivity.dispatchMediaCommand("pause");
+            }
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm != null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SingingTime::BgPlaybackLock");
+            wakeLock.setReferenceCounted(false);
+        }
+        IntentFilter filter = new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisyReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(noisyReceiver, filter);
+        }
+        noisyRegistered = true;
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (intent == null) return START_STICKY;
+        String action = intent.getAction();
+
+        if (ACTION_CMD_PREV.equals(action)) {
+            MainActivity.dispatchMediaCommand("prev");
+            return START_STICKY;
+        } else if (ACTION_CMD_PLAY_PAUSE.equals(action)) {
+            MainActivity.dispatchMediaCommand("playPause");
+            return START_STICKY;
+        } else if (ACTION_CMD_NEXT.equals(action)) {
+            MainActivity.dispatchMediaCommand("next");
+            return START_STICKY;
+        } else if (ACTION_CMD_STOP.equals(action)) {
+            isPlayingNow = false;
+            releaseWakeLock();
+            MainActivity.dispatchMediaCommand("pause");
+            stopForeground(true);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+
+        if (intent.hasExtra("title")) currentTitle = intent.getStringExtra("title");
+        if (intent.hasExtra("sub")) currentSub = intent.getStringExtra("sub");
+        isPlayingNow = intent.getBooleanExtra("isPlaying", isPlayingNow);
+
+        if (isPlayingNow) {
+            acquireWakeLock();
+        } else {
+            releaseWakeLock();
+        }
+
+        Notification notif = buildNotification();
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIF_ID, notif);
+            }
+        } catch (Exception e) {
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(NOTIF_ID, notif);
+        }
+
+        return START_STICKY;
+    }
+
+    private Notification buildNotification() {
+        int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+                : PendingIntent.FLAG_UPDATE_CURRENT;
+
+        Intent openIntent = new Intent(this, MainActivity.class);
+        openIntent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent contentPi = PendingIntent.getActivity(this, 0, openIntent, piFlags);
+
+        PendingIntent prevPi = servicePendingIntent(ACTION_CMD_PREV, 1, piFlags);
+        PendingIntent playPi = servicePendingIntent(ACTION_CMD_PLAY_PAUSE, 2, piFlags);
+        PendingIntent nextPi = servicePendingIntent(ACTION_CMD_NEXT, 3, piFlags);
+
+        Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        String playLabel = isPlayingNow ? "一時停止" : "再生";
+
+        return new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.drawable.ic_stat_music)
+                .setLargeIcon(largeIcon)
+                .setContentTitle(currentTitle != null ? currentTitle : "シンギング タイム")
+                .setContentText(currentSub != null ? currentSub : (isPlayingNow ? "再生中" : "一時停止中"))
+                .setContentIntent(contentPi)
+                .setOngoing(isPlayingNow)
+                .setOnlyAlertOnce(true)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .addAction(android.R.drawable.ic_media_previous, "前へ", prevPi)
+                .addAction(
+                        isPlayingNow ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
+                        playLabel,
+                        playPi
+                )
+                .addAction(android.R.drawable.ic_media_next, "次へ", nextPi)
+                .build();
+    }
+
+    private PendingIntent servicePendingIntent(String action, int reqCode, int flags) {
+        Intent i = new Intent(this, MediaPlaybackService.class);
+        i.setAction(action);
+        return PendingIntent.getService(this, reqCode, i, flags);
+    }
+
+    private void createChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID,
+                    "音楽再生コントロール",
+                    NotificationManager.IMPORTANCE_LOW
+            );
+            ch.setDescription("バックグラウンド連続再生の通知と操作ボタン");
+            ch.setShowBadge(false);
+            NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+            if (nm != null) nm.createNotificationChannel(ch);
+        }
+    }
+
+    private void acquireWakeLock() {
+        try {
+            if (wakeLock != null && !wakeLock.isHeld()) {
+                wakeLock.acquire(4 * 60 * 60 * 1000L);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private void releaseWakeLock() {
+        try {
+            if (wakeLock != null && wakeLock.isHeld()) {
+                wakeLock.release();
+            }
+        } catch (Exception ignored) {}
+    }
+
+    @Override
+    public void onDestroy() {
+        isPlayingNow = false;
+        releaseWakeLock();
+        if (noisyRegistered) {
+            try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
+            noisyRegistered = false;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "appId": "com.aste.singingtime",
+  "appName": "シンギング タイム",
+  "webDir": "www",
+  "android": {
+    "allowMixedContent": true
+  }
+}

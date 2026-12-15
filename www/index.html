@@ -1,0 +1,509 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#7c3aed" />
+  <title>シンギング タイム | Android音楽＆カラオケ</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" href="./icon.png" type="image/png" />
+  <link rel="stylesheet" href="./style.css" />
+  <script src="./app-config.js"></script>
+  <script src="./vendor/jszip.min.js"></script>
+  <script src="./vendor/lame.min.js"></script>
+</head>
+<body>
+  <div id="maintenanceOverlay" class="maintenance-overlay hidden">
+    <div class="maintenance-card">
+      <div style="font-size:3rem; margin-bottom:10px;">🛠️</div>
+      <h2>メンテナンス中</h2>
+      <p id="maintenanceMsg" class="muted" style="margin: 10px 0 18px;">現在メンテナンス中です。</p>
+      <button id="btnMaintCheck" class="btn btn-primary">🔄 状態を再確認</button>
+      <button id="btnMaintAdmin" class="mini-btn" style="margin-top:12px;">管理者解除</button>
+    </div>
+  </div>
+
+  <div id="dropOverlay" class="drop-overlay hidden">
+    <div class="drop-box">
+      <div class="drop-icon">📦🎵</div>
+      <h2>ZIP・音楽・動画・歌詞をドロップ</h2>
+    </div>
+  </div>
+
+  <div id="toastContainer" class="toast-container"></div>
+
+  <div id="announcementBar" class="announcement-bar hidden">
+    <span id="announcementText"></span>
+    <button id="btnCloseAnnouncement" class="banner-close">✕</button>
+  </div>
+
+  <div id="updateBanner" class="update-banner hidden">
+    <span id="updateBannerText">🚀 新しいバージョンが利用可能です！</span>
+    <button id="btnOpenUpdateModal" class="btn btn-sm btn-primary">アプデ確認</button>
+  </div>
+
+  <header class="app-header">
+    <div class="header-left">
+      <button id="btnMenuToggle" class="icon-btn mobile-only" title="メニュー">☰</button>
+      <div id="brandLogoTrigger" class="brand" title="シンギング タイム">
+        <img src="./icon.png" alt="Logo" class="brand-logo-img" />
+        <div>
+          <h1>シンギング タイム</h1>
+          <span id="brandVersionSub" class="brand-sub">v1.0.0</span>
+        </div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="btnImportZip" class="btn btn-primary">📦 ZIP</button>
+      <button id="btnImportFiles" class="btn btn-secondary">➕ 追加</button>
+      <button id="btnSleepTimer" class="icon-btn" title="スリープタイマー">🌙<span id="sleepBadge" class="badge hidden"></span></button>
+      <button id="btnExportZip" class="icon-btn" title="現在のリストをZIP保存">💾</button>
+      <button id="btnStorageModal" class="icon-btn" title="設定・アップデート">⚙️</button>
+    </div>
+    <input type="file" id="zipInput" accept=".zip,application/zip,application/x-zip-compressed" multiple hidden />
+    <input type="file" id="fileInput" accept="audio/*,video/*,.lrc,.txt,.mp4,.webm,.mov,.mp3,.wav,.ogg,.m4a,.flac,.aac" multiple hidden />
+    <input type="file" id="lyricsInput" accept=".lrc,.txt" hidden />
+  </header>
+
+  <div class="app-layout">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-section">
+        <div class="section-title">ライブラリ</div>
+        <button class="nav-item active" data-list="all">
+          <span>🎵 すべての曲</span><span class="count" id="count-all">0</span>
+        </button>
+        <button class="nav-item" data-list="favorites">
+          <span>❤️ お気に入り</span><span class="count" id="count-favorites">0</span>
+        </button>
+        <button class="nav-item" data-list="later">
+          <span>⏰ 後で聴く</span><span class="count" id="count-later">0</span>
+        </button>
+        <button class="nav-item" data-list="videos">
+          <span>🎬 動画のみ</span><span class="count" id="count-videos">0</span>
+        </button>
+        <button class="nav-item" data-list="history">
+          <span>🕒 再生履歴</span><span class="count" id="count-history">0</span>
+        </button>
+      </div>
+
+      <div class="sidebar-section playlists-section">
+        <div class="section-header">
+          <span class="section-title">名前付きリスト</span>
+          <button id="btnNewPlaylist" class="mini-btn">＋ 作成</button>
+        </div>
+        <div id="customPlaylistsContainer" class="custom-playlists"></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <section class="stage-card">
+        <div class="stage-tabs">
+          <button class="tab-btn active" data-tab="media">🎬 プレーヤー</button>
+          <button class="tab-btn" data-tab="karaoke">🎤 カラオケ＆歌詞</button>
+          <button class="tab-btn" data-tab="eq">🎛️ EQ・音響</button>
+          <button class="tab-btn" data-tab="convert">🔄 変換・共有</button>
+        </div>
+
+        <div id="tab-media" class="tab-panel active">
+          <div class="media-stage">
+            <video id="mediaPlayer" class="video-element hidden" playsinline crossorigin="anonymous"></video>
+            <div id="audioVisualWrapper" class="audio-visual-wrapper">
+              <canvas id="visualizerCanvas"></canvas>
+              <div class="now-playing-overlay">
+                <div id="stageBadge" class="stage-badge">READY</div>
+                <h2 id="stageTitle">ZIPまたは曲を読み込んでください</h2>
+                <p id="stageMeta">バックグラウンド連続再生・ホーム画面ウィジェット対応</p>
+              </div>
+            </div>
+          </div>
+          <div class="media-quick-bar">
+            <div class="quick-group">
+              <button id="btnVisMode" class="chip-btn">📊 表示: バー</button>
+              <button id="btnKeepScreen" class="chip-btn">💡 画面常時点灯: OFF</button>
+              <button id="btnFullscreen" class="chip-btn hidden">⛶ 全画面</button>
+              <button id="btnQuickExtractAudio" class="chip-btn accent hidden">🎧 動画から音声抽出</button>
+            </div>
+            <div class="quick-group">
+              <button id="btnStageFav" class="chip-btn">🤍 お気に入り</button>
+              <button id="btnStageLater" class="chip-btn">⏰ 後で聴く</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-karaoke" class="tab-panel">
+          <div class="karaoke-grid">
+            <div class="karaoke-controls">
+              <div class="control-block">
+                <div class="control-head">
+                  <label>🎙️ ボーカルカット強度</label>
+                  <span id="vocalCancelVal">0%</span>
+                </div>
+                <input type="range" id="vocalCancelSlider" min="0" max="100" value="0" />
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="bassPreserveCheck" checked />
+                  低音域（ドラム・ベース）を残す
+                </label>
+              </div>
+
+              <div class="control-block">
+                <div class="control-head">
+                  <label>🎹 キー変更（ピッチシフト）</label>
+                  <span id="keyValue" class="highlight-val">原曲キー (0)</span>
+                </div>
+                <div class="key-buttons">
+                  <button id="btnKeyDown" class="btn btn-sm">♭ 下げる</button>
+                  <button id="btnKeyReset" class="btn btn-sm">原曲</button>
+                  <button id="btnKeyUp" class="btn btn-sm">♯ 上げる</button>
+                </div>
+              </div>
+
+              <div class="control-block">
+                <div class="control-head">
+                  <label>⏩ 再生速度（テンポ）</label>
+                  <span id="speedValue">1.00x</span>
+                </div>
+                <input type="range" id="speedSlider" min="0.5" max="2.0" step="0.05" value="1.0" />
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="preservesPitchCheck" checked />
+                  速度を変えても音程を維持
+                </label>
+              </div>
+
+              <div class="control-block">
+                <div class="control-head">
+                  <label>🔁 A-B 区間リピート</label>
+                  <span id="abStatus" class="muted">OFF</span>
+                </div>
+                <div class="key-buttons">
+                  <button id="btnLoopA" class="btn btn-sm">A点設定</button>
+                  <button id="btnLoopB" class="btn btn-sm">B点設定</button>
+                  <button id="btnLoopClear" class="btn btn-sm">解除</button>
+                </div>
+              </div>
+
+              <div class="control-block mic-block">
+                <div class="control-head">
+                  <label>🎤 マイク＆エコー＆音程ガイド</label>
+                  <button id="btnMicToggle" class="btn btn-sm btn-primary">マイク ON</button>
+                </div>
+                <div class="mic-sliders">
+                  <div>
+                    <small>マイク音量: <span id="micVolVal">80%</span></small>
+                    <input type="range" id="micVolSlider" min="0" max="150" value="80" />
+                  </div>
+                  <div>
+                    <small>エコー: <span id="reverbVal">25%</span></small>
+                    <input type="range" id="reverbSlider" min="0" max="100" value="25" />
+                  </div>
+                </div>
+                <div class="pitch-monitor">
+                  <div class="pitch-readout">
+                    <span class="pitch-label">検出音程</span>
+                    <strong id="pitchNote">--</strong>
+                    <small id="pitchHz">0 Hz</small>
+                  </div>
+                  <div class="pitch-meter-track">
+                    <div class="pitch-center-line"></div>
+                    <div id="pitchNeedle" class="pitch-needle"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="lyrics-panel">
+              <div class="lyrics-toolbar">
+                <strong>📜 同期歌詞 (.lrc / .txt)</strong>
+                <div class="lyrics-actions">
+                  <button id="btnImportLyrics" class="mini-btn">📂 読込</button>
+                  <button id="btnEditLyrics" class="mini-btn">✏️ 編集</button>
+                </div>
+              </div>
+              <div id="lyricsDisplay" class="lyrics-display">
+                <p class="lyrics-empty">ZIP内に同名 .lrc/.txt を入れると自動表示されます。<br>「読込」や「編集」から手動追加も可能です。</p>
+              </div>
+              <div id="lyricsEditorWrap" class="lyrics-editor-wrap hidden">
+                <textarea id="lyricsTextarea" placeholder="[00:12.50]ここに歌詞を入力"></textarea>
+                <div class="editor-btns">
+                  <button id="btnInsertTimestamp" class="btn btn-sm">⏱ 時刻挿入</button>
+                  <button id="btnSaveLyrics" class="btn btn-sm btn-primary">保存</button>
+                  <button id="btnCancelLyrics" class="btn btn-sm">戻る</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-eq" class="tab-panel">
+          <div class="eq-header">
+            <div class="eq-presets">
+              <button class="chip-btn eq-preset active" data-preset="flat">フラット</button>
+              <button class="chip-btn eq-preset" data-preset="bass">低音強化</button>
+              <button class="chip-btn eq-preset" data-preset="vocal">ボーカル強調</button>
+              <button class="chip-btn eq-preset" data-preset="rock">ロック</button>
+              <button class="chip-btn eq-preset" data-preset="pop">ポップ</button>
+              <button class="chip-btn eq-preset" data-preset="live">ライブ</button>
+              <button class="chip-btn eq-preset" data-preset="lofi">Lo-Fi</button>
+              <button class="chip-btn eq-preset" data-preset="nightcore">ナイトコア風</button>
+            </div>
+            <button id="btnResetEq" class="mini-btn">リセット</button>
+          </div>
+          <div id="eqSlidersContainer" class="eq-sliders"></div>
+          <div class="fx-extra-row">
+            <div class="fx-slider-box">
+              <label>🏛️ マスターリバーブ: <span id="masterReverbVal">0%</span></label>
+              <input type="range" id="masterReverbSlider" min="0" max="100" value="0" />
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-convert" class="tab-panel">
+          <div class="convert-box">
+            <h3>🔄 拡張子変換・動画から音声抽出・共有</h3>
+            <p class="muted">端末の Downloads/SingingTime フォルダへの直接保存や、Android共有シートでの送信に対応しています。</p>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label>対象の曲・動画</label>
+                <select id="convertTrackSelect"></select>
+              </div>
+              <div class="form-group">
+                <label>出力形式（拡張子）</label>
+                <select id="convertFormat">
+                  <option value="mp3_320">MP3 (.mp3) - 最高音質 320kbps</option>
+                  <option value="mp3_192" selected>MP3 (.mp3) - 標準 192kbps</option>
+                  <option value="mp3_128">MP3 (.mp3) - 軽量 128kbps</option>
+                  <option value="wav">WAV (.wav) - 無圧縮・ロスレス</option>
+                  <option value="webm">WebM (.webm) - Opus音声</option>
+                  <option value="ogg">OGG (.ogg)</option>
+                  <option value="original">元の拡張子のまま出力</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-group">
+              <label>出力ファイル名（拡張子なし）</label>
+              <input type="text" id="convertFileName" placeholder="曲名" />
+            </div>
+
+            <label class="checkbox-inline export-fx-check">
+              <input type="checkbox" id="applyEffectsOnExport" />
+              現在のボーカルカット・EQ設定を適用して書き出す（MP3/WAV）
+            </label>
+
+            <div id="convertProgressWrap" class="progress-wrap hidden">
+              <div class="progress-track">
+                <div id="convertProgressBar" class="progress-fill"></div>
+              </div>
+              <span id="convertStatusText">準備中...</span>
+            </div>
+
+            <div class="convert-actions">
+              <button id="btnConvertDownload" class="btn btn-primary">⬇️ 端末に保存</button>
+              <button id="btnConvertShare" class="btn btn-accent">📤 共有する</button>
+              <button id="btnExtractToLibrary" class="btn btn-secondary">➕ 音声化してリスト追加</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="list-card">
+        <div class="list-toolbar">
+          <div class="list-title-wrap">
+            <h2 id="currentListTitle">🎵 すべての曲</h2>
+            <span id="visibleCount" class="muted">0 件</span>
+          </div>
+          <div class="list-filters">
+            <input type="search" id="searchInput" placeholder="🔍 曲名で検索..." />
+            <select id="sortSelect">
+              <option value="added">追加順</option>
+              <option value="name_asc">名前順 (A→Z)</option>
+              <option value="name_desc">名前順 (Z→A)</option>
+              <option value="type">動画/音声別</option>
+            </select>
+          </div>
+        </div>
+        <div id="trackListContainer" class="track-list">
+          <div class="empty-state">
+            <p>「📦 ZIP」または「➕ 追加」から曲や動画を取り込んでください。</p>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <footer class="player-bar">
+    <div class="player-track-info">
+      <div id="barThumb" class="bar-thumb">🎵</div>
+      <div class="bar-text">
+        <div id="barTitle" class="bar-title">未選択</div>
+        <div id="barSub" class="bar-sub">シンギング タイム</div>
+      </div>
+    </div>
+
+    <div class="player-center">
+      <div class="player-controls">
+        <button id="btnShuffle" class="ctrl-btn">🔀</button>
+        <button id="btnPrev" class="ctrl-btn">⏮</button>
+        <button id="btnPlayPause" class="ctrl-btn play-btn">▶</button>
+        <button id="btnNext" class="ctrl-btn">⏭</button>
+        <button id="btnRepeat" class="ctrl-btn">🔁</button>
+      </div>
+      <div class="seek-row">
+        <span id="currentTime" class="time-label">0:00</span>
+        <div class="seek-wrap">
+          <input type="range" id="seekBar" min="0" max="100" value="0" step="0.1" />
+        </div>
+        <span id="totalTime" class="time-label">0:00</span>
+      </div>
+    </div>
+
+    <div class="player-right">
+      <button id="btnMute" class="ctrl-btn">🔊</button>
+      <input type="range" id="volumeSlider" min="0" max="1" step="0.01" value="0.9" />
+    </div>
+  </footer>
+
+  <div id="addToPlaylistModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>📋 リストに追加</h3>
+        <button class="modal-close" data-close="addToPlaylistModal">✕</button>
+      </div>
+      <div id="modalPlaylistOptions" class="modal-list"></div>
+      <div class="modal-footer">
+        <button id="btnModalCreatePlaylist" class="btn btn-primary btn-sm">＋ 新しいリスト作成</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="sleepModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>🌙 スリープタイマー</h3>
+        <button class="modal-close" data-close="sleepModal">✕</button>
+      </div>
+      <p id="sleepModalStatus" class="muted">設定されていません。</p>
+      <div class="sleep-grid">
+        <button class="btn btn-secondary sleep-opt" data-min="5">5分後</button>
+        <button class="btn btn-secondary sleep-opt" data-min="15">15分後</button>
+        <button class="btn btn-secondary sleep-opt" data-min="30">30分後</button>
+        <button class="btn btn-secondary sleep-opt" data-min="60">60分後</button>
+        <button class="btn btn-secondary sleep-opt" data-min="track">この曲の終了後</button>
+        <button class="btn btn-danger sleep-opt" data-min="0">タイマー解除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="storageModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>⚙️ 設定・アップデート</h3>
+        <button class="modal-close" data-close="storageModal">✕</button>
+      </div>
+      <div class="info-box">
+        <div><strong>アプリバージョン:</strong> <span id="settingsAppVer">-</span></div>
+        <div><strong>実行環境:</strong> <span id="settingsEnv">-</span></div>
+        <div id="storageUsageText" class="muted" style="margin-top:4px;">保存データ確認中...</div>
+      </div>
+      <button id="btnCheckUpdateManual" class="btn btn-primary" style="width:100%; margin: 10px 0;">🔄 最新アップデートを確認 (GitHub)</button>
+      <label class="checkbox-inline" style="margin: 10px 0;">
+        <input type="checkbox" id="autoSaveDbCheck" checked />
+        読み込んだ曲・動画を端末内に自動保存する
+      </label>
+      <p class="muted" style="margin: 8px 0;">💡 ヒント：ホーム画面を長押し →「ウィジェット」から「シンギング タイム」を追加できます。</p>
+      <div class="modal-footer" style="justify-content: space-between; margin-top: 14px;">
+        <button id="btnClearDb" class="btn btn-danger btn-sm">🗑️ 保存曲データを全削除</button>
+        <button class="btn btn-secondary btn-sm" data-close="storageModal">閉じる</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="updateModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3 id="updateModalTitle">🚀 アップデートのお知らせ</h3>
+        <button id="btnCloseUpdateModal" class="modal-close" data-close="updateModal">✕</button>
+      </div>
+      <p id="updateModalVersion" class="highlight-val" style="margin-bottom:8px;"></p>
+      <pre id="updateModalNotes" class="release-notes"></pre>
+      <p class="muted" style="margin: 8px 0 14px;">ダウンロード完了後、APKをタップすると保存した曲を残したまま上書き更新できます。</p>
+      <div class="modal-footer">
+        <button id="btnLaterUpdate" class="btn btn-secondary btn-sm" data-close="updateModal">あとで</button>
+        <button id="btnDownloadApkNow" class="btn btn-primary">⬇️ APKをダウンロードして更新</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="adminAuthModal" class="modal hidden">
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>🔐 管理者認証</h3>
+        <button class="modal-close" data-close="adminAuthModal">✕</button>
+      </div>
+      <p class="muted" style="margin-bottom:10px;">管理者パスコードを入力してください。</p>
+      <input type="password" id="adminPassInput" class="full-input" inputmode="numeric" placeholder="パスコード" />
+      <div class="modal-footer" style="margin-top:12px;">
+        <button class="btn btn-secondary btn-sm" data-close="adminAuthModal">キャンセル</button>
+        <button id="btnAdminLogin" class="btn btn-primary btn-sm">ロック解除</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="adminPanelModal" class="modal hidden">
+    <div class="modal-content modal-large">
+      <div class="modal-header">
+        <h3>🛡️ 管理者コントロールパネル</h3>
+        <button class="modal-close" data-close="adminPanelModal">✕</button>
+      </div>
+      <div class="admin-scroll">
+        <div class="info-box" id="adminDebugInfo"></div>
+
+        <h4 class="admin-sec-title">📢 リモート配信設定 (remote-config.json)</h4>
+        <label class="checkbox-inline">
+          <input type="checkbox" id="admAnnounceEnabled" />
+          お知らせバナーを表示する
+        </label>
+        <div class="form-group" style="margin-top:6px;">
+          <input type="text" id="admAnnounceText" placeholder="お知らせメッセージ" />
+        </div>
+
+        <label class="checkbox-inline">
+          <input type="checkbox" id="admMaintEnabled" />
+          メンテナンスモードを有効化（一般ユーザーをロック）
+        </label>
+        <div class="form-group" style="margin-top:6px;">
+          <input type="text" id="admMaintMsg" placeholder="メンテナンス時のメッセージ" />
+        </div>
+
+        <div class="form-group">
+          <label>強制アップデート最低バージョン</label>
+          <input type="text" id="admMinVer" placeholder="例: 1.0.0" />
+        </div>
+
+        <div class="form-group">
+          <label>GitHub Token（この端末のみ保存・即時配信用・任意）</label>
+          <input type="password" id="admGithubToken" placeholder="ghp_..." />
+        </div>
+
+        <div class="convert-actions" style="margin-bottom: 14px;">
+          <button id="btnAdmPushRemote" class="btn btn-primary btn-sm">🚀 GitHubへ即時配信</button>
+          <button id="btnAdmCopyJson" class="btn btn-secondary btn-sm">📋 JSONコピー</button>
+          <button id="btnAdmTestApply" class="btn btn-secondary btn-sm">👁️ 仮適用テスト</button>
+        </div>
+
+        <h4 class="admin-sec-title">🔑 管理者セキュリティ＆ツール</h4>
+        <div class="form-grid" style="margin: 6px 0;">
+          <input type="password" id="admNewPass" placeholder="新しいパスコード" />
+          <button id="btnAdmChangePass" class="btn btn-secondary btn-sm">パスコード変更</button>
+        </div>
+        <div class="convert-actions">
+          <button id="btnAdmForceCheckUpdate" class="btn btn-secondary btn-sm">🔄 リリース確認</button>
+          <button id="btnAdmReloadApp" class="btn btn-secondary btn-sm">♻️ 再読込</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
