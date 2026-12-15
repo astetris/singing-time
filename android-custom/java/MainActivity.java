@@ -1,6 +1,7 @@
 package com.aste.singingtime;
 
 import android.Manifest;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -8,14 +9,17 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.util.Base64;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.MimeTypeMap;
 import android.webkit.WebView;
 import android.widget.Toast;
 
@@ -25,14 +29,23 @@ import androidx.core.content.FileProvider;
 
 import com.getcapacitor.BridgeActivity;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 public class MainActivity extends BridgeActivity {
     private static final int REQ_MIC_PERMISSION = 1001;
@@ -40,6 +53,25 @@ public class MainActivity extends BridgeActivity {
     private static WeakReference<MainActivity> instanceRef;
 
     private final Map<String, File> pendingFiles = new HashMap<>();
+    private final Map<String, IncomingFileItem> incomingFiles = Collections.synchronizedMap(new LinkedHashMap<>());
+    private volatile boolean webReady = false;
+
+    private static class IncomingFileItem {
+        final String id;
+        final File file;
+        final String name;
+        final String mime;
+        final long size;
+        boolean claimed = false;
+
+        IncomingFileItem(String id, File file, String name, String mime, long size) {
+            this.id = id;
+            this.file = file;
+            this.name = name;
+            this.mime = mime;
+            this.size = size;
+        }
+    }
 
     public static boolean isAlive() {
         return instanceRef != null && instanceRef.get() != null;
@@ -79,6 +111,161 @@ public class MainActivity extends BridgeActivity {
                 );
             }
         }
+
+        handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIncomingIntent(intent);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void handleIncomingIntent(Intent intent) {
+        if (intent == null) return;
+        // 履歴（タスク一覧）からの再起動時は過去の共有Intentを再処理しない
+        if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
+
+        String action = intent.getAction();
+        if (action == null) return;
+
+        List<Uri> uris = new ArrayList<>();
+        if (Intent.ACTION_VIEW.equals(action)) {
+            Uri data = intent.getData();
+            if (data != null) uris.add(data);
+        } else if (Intent.ACTION_SEND.equals(action)) {
+            Uri streamUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+            if (streamUri != null) uris.add(streamUri);
+        } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+            ArrayList<Uri> list = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+            if (list != null) uris.addAll(list);
+        } else {
+            return;
+        }
+
+        // 一部アプリは ClipData 側に URI を入れるためフォールバック取得
+        if (uris.isEmpty() && intent.getClipData() != null) {
+            ClipData clip = intent.getClipData();
+            for (int i = 0; i < clip.getItemCount(); i++) {
+                Uri u = clip.getItemAt(i).getUri();
+                if (u != null) uris.add(u);
+            }
+        }
+
+        if (uris.isEmpty()) return;
+
+        // 再処理防止のためIntentを通常状態へ戻す
+        String fallbackType = intent.getType();
+        intent.setAction(Intent.ACTION_MAIN);
+        intent.setData(null);
+
+        final List<Uri> targets = new ArrayList<>(uris);
+        new Thread(() -> {
+            File cacheDir = new File(getCacheDir(), "incoming_imports");
+            if (!cacheDir.exists()) cacheDir.mkdirs();
+
+            boolean anyAdded = false;
+            for (Uri uri : targets) {
+                try {
+                    String mime = getContentResolver().getType(uri);
+                    if ((mime == null || mime.isEmpty()) && fallbackType != null && !fallbackType.contains("*")) {
+                        mime = fallbackType;
+                    }
+                    String displayName = resolveDisplayName(uri, mime);
+                    String id = "imp_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+                    String safeFileName = id + "_" + displayName.replaceAll("[\\\\/:*?\"<>|]", "_");
+                    File outFile = new File(cacheDir, safeFileName);
+
+                    try (InputStream in = getContentResolver().openInputStream(uri);
+                         FileOutputStream out = new FileOutputStream(outFile)) {
+                        if (in == null) continue;
+                        byte[] buf = new byte[32768];
+                        int len;
+                        while ((len = in.read(buf)) > 0) {
+                            out.write(buf, 0, len);
+                        }
+                        out.flush();
+                    }
+
+                    if (outFile.length() > 0) {
+                        incomingFiles.put(id, new IncomingFileItem(
+                                id,
+                                outFile,
+                                displayName,
+                                mime != null ? mime : "",
+                                outFile.length()
+                        ));
+                        anyAdded = true;
+                    } else {
+                        outFile.delete();
+                    }
+                } catch (Exception ignored) {}
+            }
+
+            if (anyAdded && webReady) {
+                notifyWebIncoming();
+            }
+        }).start();
+    }
+
+    private String resolveDisplayName(Uri uri, String mime) {
+        String name = null;
+        try (Cursor c = getContentResolver().query(uri, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                int idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                if (idx >= 0) name = c.getString(idx);
+            }
+        } catch (Exception ignored) {}
+
+        if (name == null || name.trim().isEmpty()) {
+            String seg = uri.getLastPathSegment();
+            if (seg != null && !seg.trim().isEmpty()) {
+                int slash = seg.lastIndexOf('/');
+                if (slash >= 0) seg = seg.substring(slash + 1);
+                int colon = seg.lastIndexOf(':');
+                if (colon >= 0) seg = seg.substring(colon + 1);
+                name = seg;
+            }
+        }
+
+        if (name == null || name.trim().isEmpty()) {
+            name = "shared_media_" + System.currentTimeMillis();
+        }
+        name = name.trim();
+
+        // 拡張子が付いていない場合のみMIMEタイプから補完
+        if (!name.contains(".") && mime != null && !mime.isEmpty()) {
+            String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime.toLowerCase());
+            if (ext == null || ext.isEmpty()) {
+                String m = mime.toLowerCase();
+                if (m.contains("zip")) ext = "zip";
+                else if (m.contains("mpeg") || m.contains("mp3")) ext = "mp3";
+                else if (m.contains("aac")) ext = "aac";
+                else if (m.equals("audio/mp4") || m.contains("m4a")) ext = "m4a";
+                else if (m.equals("video/mp4")) ext = "mp4";
+                else if (m.contains("wav")) ext = "wav";
+                else if (m.contains("flac")) ext = "flac";
+                else if (m.contains("ogg")) ext = "ogg";
+                else if (m.contains("webm")) ext = m.startsWith("video/") ? "webm" : "weba";
+            }
+            if (ext != null && !ext.isEmpty()) {
+                name = name + "." + ext;
+            }
+        }
+        return name;
+    }
+
+    private void notifyWebIncoming() {
+        runOnUiThread(() -> {
+            if (getBridge() != null && getBridge().getWebView() != null) {
+                getBridge().getWebView().evaluateJavascript(
+                        "window.__onNativeIncomingFiles && window.__onNativeIncomingFiles();",
+                        null
+                );
+            }
+        });
     }
 
     @Override
@@ -102,6 +289,57 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean isNative() {
             return true;
+        }
+
+        @JavascriptInterface
+        public void notifyWebReady() {
+            webReady = true;
+        }
+
+        @JavascriptInterface
+        public String getPendingImportsJson() {
+            JSONArray arr = new JSONArray();
+            synchronized (incomingFiles) {
+                for (IncomingFileItem item : incomingFiles.values()) {
+                    if (item.claimed) continue;
+                    try {
+                        JSONObject obj = new JSONObject();
+                        obj.put("id", item.id);
+                        obj.put("name", item.name);
+                        obj.put("mime", item.mime);
+                        obj.put("size", item.size);
+                        arr.put(obj);
+                        item.claimed = true;
+                    } catch (Exception ignored) {}
+                }
+            }
+            return arr.toString();
+        }
+
+        @JavascriptInterface
+        public String readIncomingChunk(String id, long offset, int length) {
+            IncomingFileItem item = incomingFiles.get(id);
+            if (item == null || !item.file.exists()) return "";
+            try (RandomAccessFile raf = new RandomAccessFile(item.file, "r")) {
+                long fileLen = raf.length();
+                if (offset < 0 || offset >= fileLen) return "";
+                int toRead = (int) Math.min(length, fileLen - offset);
+                byte[] buf = new byte[toRead];
+                raf.seek(offset);
+                int read = raf.read(buf, 0, toRead);
+                if (read <= 0) return "";
+                return Base64.encodeToString(buf, 0, read, Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
+        public void releaseIncomingFile(String id) {
+            IncomingFileItem item = incomingFiles.remove(id);
+            if (item != null && item.file.exists()) {
+                item.file.delete();
+            }
         }
 
         @JavascriptInterface

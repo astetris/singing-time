@@ -39,7 +39,7 @@ for root, _, files in os.walk(res_src):
     for fn in files:
         shutil.copyfile(os.path.join(root, fn), os.path.join(target_dir, fn))
 
-# 4. AndroidManifest.xml へ権限・サービス・ウィジェット登録
+# 4. AndroidManifest.xml へ権限・共有/開くIntentフィルタ・サービス・ウィジェットを登録
 manifest_path = 'android/app/src/main/AndroidManifest.xml'
 with open(manifest_path, 'r', encoding='utf-8') as f:
     manifest = f.read()
@@ -59,6 +59,49 @@ for perm in permissions:
 
 if 'android:usesCleartextTraffic="true"' not in manifest:
     manifest = manifest.replace('<application', '<application android:usesCleartextTraffic="true"', 1)
+
+# 外部アプリからの「共有」と「アプリで開く」Intentフィルタを MainActivity へ注入
+intent_filters_xml = (
+    '\n            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND" />\n'
+    '                <category android:name="android.intent.category.DEFAULT" />\n'
+    '                <data android:mimeType="audio/*" />\n'
+    '                <data android:mimeType="video/*" />\n'
+    '                <data android:mimeType="application/zip" />\n'
+    '                <data android:mimeType="application/x-zip-compressed" />\n'
+    '                <data android:mimeType="application/octet-stream" />\n'
+    '                <data android:mimeType="text/plain" />\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.SEND_MULTIPLE" />\n'
+    '                <category android:name="android.intent.category.DEFAULT" />\n'
+    '                <data android:mimeType="audio/*" />\n'
+    '                <data android:mimeType="video/*" />\n'
+    '                <data android:mimeType="application/zip" />\n'
+    '                <data android:mimeType="application/x-zip-compressed" />\n'
+    '                <data android:mimeType="application/octet-stream" />\n'
+    '                <data android:mimeType="text/plain" />\n'
+    '            </intent-filter>\n'
+    '            <intent-filter>\n'
+    '                <action android:name="android.intent.action.VIEW" />\n'
+    '                <category android:name="android.intent.category.DEFAULT" />\n'
+    '                <category android:name="android.intent.category.BROWSABLE" />\n'
+    '                <data android:scheme="content" />\n'
+    '                <data android:scheme="file" />\n'
+    '                <data android:mimeType="audio/*" />\n'
+    '                <data android:mimeType="video/*" />\n'
+    '                <data android:mimeType="application/zip" />\n'
+    '                <data android:mimeType="application/x-zip-compressed" />\n'
+    '                <data android:mimeType="application/octet-stream" />\n'
+    '            </intent-filter>\n'
+)
+
+if 'android.intent.action.SEND' not in manifest:
+    act_pos = manifest.find('MainActivity')
+    if act_pos != -1:
+        close_act = manifest.find('</activity>', act_pos)
+        if close_act != -1:
+            manifest = manifest[:close_act] + intent_filters_xml + '        ' + manifest[close_act:]
 
 components_xml = (
     '\n        <service\n'
@@ -97,14 +140,12 @@ gradle = re.sub(r'versionCode\s+\d+', f'versionCode {version_code}', gradle)
 gradle = re.sub(r'versionName\s+"[^"]+"', f'versionName "{version_name}"', gradle)
 
 if has_keystore and 'signingConfigs' not in gradle:
-    # 先に buildTypes 内の release { だけに signingConfig を差し込む
     gradle = re.sub(
         r'(buildTypes\s*\{\s*release\s*\{)',
         r'\1\n            signingConfig signingConfigs.release',
         gradle,
         count=1,
     )
-    # そのあとで buildTypes { の直前に signingConfigs ブロックを追加する
     signing_block = (
         '    signingConfigs {\n'
         '        release {\n'

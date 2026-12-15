@@ -21,7 +21,6 @@
     } catch {}
   }
 
-  // 対応拡張子（音声・動画・歌詞を幅広く網羅）
   const AUDIO_EXTS = [
     'mp3', 'aac', 'm4a', 'wav', 'ogg', 'oga', 'flac', 'opus',
     'wma', 'amr', 'aif', 'aiff', 'mp2', 'mpga', 'weba', 'm4b', 'caf', 'adts'
@@ -178,7 +177,7 @@
   const canvas = $('visualizerCanvas');
   const ctx2d = canvas.getContext('2d');
 
-  // ネイティブ連携（クイズ出題中はネタバレ防止マスク）
+  // ネイティブ連携（通知バー・ウィジェット・外部ファイル受信）
   function syncNativePlaybackState(forceIsPlaying = null) {
     if (!nativeBridge || !nativeBridge.updatePlaybackState) return;
     if (state.quiz.active && !state.quiz.revealed) {
@@ -203,6 +202,66 @@
       }
     } else if (cmd === 'next') playNext(false);
     else if (cmd === 'prev') playPrev();
+  };
+
+  function base64ToUint8Array(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  let isPullingIncoming = false;
+  let pullIncomingQueued = false;
+
+  async function pullIncomingNativeFiles() {
+    if (!nativeBridge || !nativeBridge.getPendingImportsJson) return;
+    if (isPullingIncoming) {
+      pullIncomingQueued = true;
+      return;
+    }
+    isPullingIncoming = true;
+    try {
+      do {
+        pullIncomingQueued = false;
+        const rawJson = nativeBridge.getPendingImportsJson();
+        const items = JSON.parse(rawJson || '[]');
+        if (!items.length) break;
+
+        const receivedFiles = [];
+        for (const item of items) {
+          toast(`📲 外部アプリから受信中: ${item.name}`);
+          const chunks = [];
+          const chunkSize = 512 * 1024;
+          let offset = 0;
+          while (offset < item.size) {
+            const b64 = nativeBridge.readIncomingChunk(item.id, offset, chunkSize);
+            if (!b64) break;
+            const bytes = base64ToUint8Array(b64);
+            chunks.push(bytes);
+            offset += bytes.length;
+            await new Promise((r) => setTimeout(r, 0));
+          }
+          try { nativeBridge.releaseIncomingFile(item.id); } catch {}
+          if (chunks.length > 0) {
+            receivedFiles.push(new File(chunks, item.name, { type: item.mime || '' }));
+          }
+        }
+
+        if (receivedFiles.length > 0) {
+          await handleUnifiedFiles(receivedFiles, { autoPlayNew: true });
+        }
+      } while (pullIncomingQueued);
+    } catch (err) {
+      console.error('pullIncomingNativeFiles error:', err);
+      toast('❌ 共有ファイルの取り込みに失敗しました');
+    } finally {
+      isPullingIncoming = false;
+    }
+  }
+
+  window.__onNativeIncomingFiles = () => {
+    pullIncomingNativeFiles();
   };
 
   // IndexedDB & LocalStorage
@@ -880,7 +939,7 @@
     $('adminDebugInfo').innerHTML = `
       <strong>バージョン:</strong> v${installedVersion} (Build ${installedBuildCode})<br>
       <strong>リポジトリ:</strong> ${CFG.githubOwner}/${CFG.githubRepo}<br>
-      <strong>Native Bridge:</strong> ${nativeBridge ? '🟢 接続済 (BG再生＆ウィジェット有効)' : '🟡 Webモード'}<br>
+      <strong>Native Bridge:</strong> ${nativeBridge ? '🟢 接続済 (BG再生・ウィジェット・共有受信有効)' : '🟡 Webモード'}<br>
       <strong>読込済み曲数:</strong> ${state.tracks.length} 曲
     `;
     $('admAnnounceEnabled').checked = Boolean(rc.announcement && rc.announcement.enabled);
@@ -1133,9 +1192,10 @@
   // ==========================================
   // 統合ファイル読み込み（ZIP・MP3・AAC・MP4・歌詞を混在OK）
   // ==========================================
-  async function handleUnifiedFiles(fileList) {
+  async function handleUnifiedFiles(fileList, opts = {}) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
+    const autoPlayNew = Boolean(opts.autoPlayNew);
 
     let addedAudio = 0;
     let addedVideo = 0;
@@ -1147,7 +1207,6 @@
     const addedTracksInBatch = [];
     const zipFiles = [];
 
-    // 1) まず直指定の歌詞ファイルとZIPを仕分け
     for (const file of files) {
       const info = classifyMediaFile(file.name, file.type);
       if (info.kind === 'zip') {
@@ -1172,7 +1231,6 @@
       }
     }
 
-    // 同時選択された曲と同名の歌詞ファイルを自動紐付け
     for (const track of addedTracksInBatch) {
       const key = track.name.toLowerCase();
       if (directLyricsByBase[key]) {
@@ -1180,7 +1238,6 @@
       }
     }
 
-    // 歌詞ファイル単独で読み込んだ場合は、再生中の曲へセット
     if (addedTracksInBatch.length === 0 && zipFiles.length === 0 && standaloneLyrics.length > 0 && state.currentTrackId) {
       state.lyricsMap[state.currentTrackId] = standaloneLyrics[0].text;
       saveMeta();
@@ -1190,7 +1247,6 @@
       return;
     }
 
-    // 2) ZIPファイルがあれば中身を展開（MP3/AAC/MP4/MOV/LRCすべて対応）
     for (const zfile of zipFiles) {
       toast(`📦 ${zfile.name} を展開中...`);
       try {
@@ -1237,7 +1293,8 @@
       if (addedLyrics > 0) parts.push(`歌詞${addedLyrics}件`);
       if (skipped > 0) parts.push(`非対応${skipped}件スキップ`);
       toast(`✅ ${parts.join('・')}を読み込みました`);
-      if (!state.currentTrackId && !state.quiz.active && addedTracksInBatch.length > 0) {
+      if (!state.quiz.active && addedTracksInBatch.length > 0 && (autoPlayNew || !state.currentTrackId)) {
+        switchTab('media');
         playTrack(addedTracksInBatch[0].id);
       }
     } else if (skipped > 0) {
@@ -1671,7 +1728,7 @@
     const list = getVisibleTracks();
     $('visibleCount').textContent = `${list.length} 件`;
     const box = $('trackListContainer'); box.innerHTML = '';
-    if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」から読み込んでください。</p></div>'; return; }
+    if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」、または他アプリの共有メニューから取り込めます。</p></div>'; return; }
 
     list.forEach((track) => {
       const isP = !state.quiz.active && track.id === state.currentTrackId;
@@ -1856,7 +1913,6 @@
     $('brandVersionSub').textContent = `v${installedVersion}`;
     $('brandLogoTrigger').onclick = handleLogoTap;
 
-    // どちらのボタンからでも ZIP / MP3 / AAC / MP4 / 歌詞をすべて読み込み可能
     $('btnImportZip').onclick = () => $('zipInput').click();
     $('btnImportFiles').onclick = () => $('fileInput').click();
     $('zipInput').onchange = (e) => { if (e.target.files.length) handleUnifiedFiles(e.target.files); e.target.value = ''; };
@@ -2049,7 +2105,7 @@
     $('btnStorageModal').onclick = () => {
       const mb = (state.tracks.reduce((a, t) => a + (t.blob ? t.blob.size : 0), 0) / 1048576).toFixed(1);
       $('settingsAppVer').textContent = `v${installedVersion} (Build ${installedBuildCode})`;
-      $('settingsEnv').textContent = nativeBridge ? 'Android Native (BG再生＆ウィジェット対応)' : 'Web Browser';
+      $('settingsEnv').textContent = nativeBridge ? 'Android Native (BG再生・ウィジェット・共有受信対応)' : 'Web Browser';
       $('storageUsageText').textContent = `保存データ合計: ${mb} MB (${state.tracks.length}曲)`;
       $('storageModal').classList.remove('hidden');
     };
@@ -2112,6 +2168,13 @@
         renderAll(); toast(`💾 保存済みの ${saved.length} 曲を復元しました`);
       }
     } catch {}
+
+    // Web準備完了をAndroidへ通知し、起動時に受け取った共有ファイルがあれば即取り込み
+    if (nativeBridge && nativeBridge.notifyWebReady) {
+      nativeBridge.notifyWebReady();
+      await pullIncomingNativeFiles();
+    }
+
     await fetchRemoteConfig();
     await checkGithubUpdate(false);
   }
