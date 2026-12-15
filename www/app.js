@@ -71,7 +71,36 @@
       minRequiredVersion: '1.0.0'
     },
     adminPasscode: CFG.defaultAdminPasscode,
-    adminBypassMaint: false
+    adminBypassMaint: false,
+    quizBestScore: 0,
+    quiz: {
+      active: false,
+      revealed: false,
+      mode: 'choice4',
+      startPos: 'intro',
+      clipSec: 3,
+      totalQuestions: 10,
+      vocalCut: false,
+      fastSpeed: false,
+      pool: [],
+      queue: [],
+      index: 0,
+      currentTrack: null,
+      clipStart: 0,
+      clipEnd: null,
+      listenFull: false,
+      score: 0,
+      combo: 0,
+      maxCombo: 0,
+      correctCount: 0,
+      questionStartMs: 0,
+      elapsedSec: 0,
+      timerInterval: null,
+      times: [],
+      records: [],
+      savedVocalCancel: 0,
+      savedSpeed: 1.0
+    }
   };
 
   let audioCtx = null, mediaSource = null;
@@ -87,18 +116,22 @@
   const canvas = $('visualizerCanvas');
   const ctx2d = canvas.getContext('2d');
 
+  // ネイティブ連携（クイズ出題中はネタバレ防止マスク）
   function syncNativePlaybackState(forceIsPlaying = null) {
     if (!nativeBridge || !nativeBridge.updatePlaybackState) return;
+    if (state.quiz.active && !state.quiz.revealed) {
+      try { nativeBridge.updatePlaybackState('🎮 イントロドン出題中...', 'この曲は何でしょう？', !mediaEl.paused); } catch {}
+      return;
+    }
     const track = state.tracks.find((t) => t.id === state.currentTrackId);
     const title = track ? track.name : 'シンギング タイム';
     const sub = track ? `${track.ext.toUpperCase()} • ${track.sourceZip || 'ライブラリ'}` : 'タップして音楽を再生';
     const playing = forceIsPlaying !== null ? forceIsPlaying : (!mediaEl.paused && Boolean(track));
-    try {
-      nativeBridge.updatePlaybackState(title, sub, playing);
-    } catch {}
+    try { nativeBridge.updatePlaybackState(title, sub, playing); } catch {}
   }
 
   window.__onNativeMediaCommand = (cmd) => {
+    if (state.quiz.active) return;
     if (cmd === 'playPause') togglePlay();
     else if (cmd === 'pause') {
       if (!mediaEl.paused) {
@@ -110,6 +143,7 @@
     else if (cmd === 'prev') playPrev();
   };
 
+  // IndexedDB & LocalStorage
   const DB_NAME = 'SingingTimeAndroidDB';
   const DB_STORE = 'tracks';
   let dbInstance = null;
@@ -180,7 +214,8 @@
         history: state.history,
         lyricsMap: state.lyricsMap,
         autoSaveDb: state.autoSaveDb,
-        adminPasscode: state.adminPasscode
+        adminPasscode: state.adminPasscode,
+        quizBestScore: state.quizBestScore
       }));
     } catch {}
   }
@@ -197,7 +232,9 @@
       state.lyricsMap = p.lyricsMap || {};
       if (typeof p.autoSaveDb === 'boolean') state.autoSaveDb = p.autoSaveDb;
       if (p.adminPasscode) state.adminPasscode = p.adminPasscode;
+      if (typeof p.quizBestScore === 'number') state.quizBestScore = p.quizBestScore;
       $('autoSaveDbCheck').checked = state.autoSaveDb;
+      $('quizBestScore').textContent = state.quizBestScore;
     } catch {}
   }
 
@@ -229,6 +266,15 @@
 
   function escapeHtml(s) {
     return String(s).replace(/[&<>"']/g, (m) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+  }
+
+  function shuffleArray(arr) {
+    const a = [...arr];
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    return a;
   }
 
   function decodeZipFileName(bytes) {
@@ -264,7 +310,6 @@
     const token = 'f_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
     const startRes = nativeBridge.beginFileWrite(token, fileName);
     if (!startRes.startsWith('OK')) throw new Error(startRes);
-
     const chunkSize = 512 * 1024;
     for (let offset = 0; offset < blob.size; offset += chunkSize) {
       const slice = blob.slice(offset, Math.min(blob.size, offset + chunkSize));
@@ -273,7 +318,6 @@
       if (!r.startsWith('OK')) throw new Error(r);
       await new Promise((res) => setTimeout(res, 0));
     }
-
     const res = mode === 'share'
       ? nativeBridge.finishShareFile(token, fileName, mimeType)
       : nativeBridge.finishSaveToDownloads(token, fileName, mimeType);
@@ -303,6 +347,365 @@
     toast(`⬇️ ${fileName} を保存しました`);
   }
 
+  // ==========================================
+  // イントロドン（曲当てクイズ）エンジン
+  // ==========================================
+  function getTracksByListKey(listKey) {
+    if (listKey === 'all') return [...state.tracks];
+    if (listKey === 'favorites') return state.tracks.filter((t) => state.favorites.includes(t.id));
+    if (listKey === 'later') return state.tracks.filter((t) => state.later.includes(t.id));
+    if (listKey === 'videos') return state.tracks.filter((t) => t.isVideo);
+    if (listKey === 'history') return state.history.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean);
+    const pl = state.playlists.find((p) => p.id === listKey);
+    return pl ? pl.trackIds.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean) : [];
+  }
+
+  function updateQuizSourceOptions() {
+    const sel = $('quizSourceSelect');
+    const prev = sel.value || 'all';
+    sel.innerHTML = '';
+    const defaults = [
+      { id: 'all', label: `🎵 すべての曲 (${state.tracks.length}曲)` },
+      { id: 'favorites', label: `❤️ お気に入り (${state.tracks.filter((t) => state.favorites.includes(t.id)).length}曲)` },
+      { id: 'later', label: `⏰ 後で聴く (${state.tracks.filter((t) => state.later.includes(t.id)).length}曲)` },
+      { id: 'videos', label: `🎬 動画のみ (${state.tracks.filter((t) => t.isVideo).length}曲)` }
+    ];
+    defaults.forEach((d) => {
+      const o = document.createElement('option');
+      o.value = d.id; o.textContent = d.label;
+      sel.appendChild(o);
+    });
+    state.playlists.forEach((pl) => {
+      const cnt = pl.trackIds.filter((id) => state.tracks.some((t) => t.id === id)).length;
+      const o = document.createElement('option');
+      o.value = pl.id; o.textContent = `📁 ${pl.name} (${cnt}曲)`;
+      sel.appendChild(o);
+    });
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+    $('quizBestScore').textContent = state.quizBestScore;
+  }
+
+  function applyQuizSpoilersMask(masked) {
+    if (masked) {
+      $('barTitle').textContent = '🎮 イントロドン出題中...';
+      $('barSub').textContent = 'この曲は何でしょう？';
+      $('stageTitle').textContent = '??? (イントロドン出題中)';
+      $('stageMeta').textContent = '答え合わせまで非表示';
+      $('stageBadge').textContent = 'QUIZ';
+      mediaEl.classList.add('hidden');
+      $('audioVisualWrapper').classList.remove('hidden');
+    } else if (state.currentTrackId) {
+      const t = state.tracks.find((x) => x.id === state.currentTrackId);
+      if (t) {
+        $('barTitle').textContent = t.name;
+        $('barSub').textContent = `${t.ext.toUpperCase()} • ${formatTime(t.duration)}`;
+        $('stageTitle').textContent = t.name;
+        $('stageMeta').textContent = t.sourceZip ? `📦 ${t.sourceZip} ・ ${t.fileName}` : t.fileName;
+      }
+    }
+    syncNativePlaybackState();
+  }
+
+  function restoreAfterQuiz() {
+    const q = state.quiz;
+    clearInterval(q.timerInterval);
+    q.active = false;
+    q.revealed = false;
+    q.listenFull = false;
+    mediaEl.pause();
+    state.vocalCancel = q.savedVocalCancel;
+    state.speed = q.savedSpeed;
+    $('vocalCancelSlider').value = Math.round(state.vocalCancel * 100);
+    $('vocalCancelVal').textContent = `${Math.round(state.vocalCancel * 100)}%`;
+    $('speedSlider').value = state.speed;
+    $('speedValue').textContent = `${state.speed.toFixed(2)}x`;
+    applyVocalCancel();
+    applyPlaybackSpeed();
+    applyQuizSpoilersMask(false);
+    renderTrackList();
+  }
+
+  async function startIntroQuiz() {
+    const sourceKey = $('quizSourceSelect').value || 'all';
+    const pool = getTracksByListKey(sourceKey);
+    const mode = $('quizModeSelect').value;
+
+    if (pool.length < 2 && mode !== 'self') {
+      return toast('4択・早押しモードは対象リストに2曲以上必要です（自己採点なら1曲からOK）');
+    }
+    if (pool.length < 1) {
+      return toast('出題できる曲がありません。先にZIPまたは曲を読み込んでください');
+    }
+
+    await initAudioGraph();
+    const q = state.quiz;
+    q.savedVocalCancel = state.vocalCancel;
+    q.savedSpeed = state.speed;
+
+    q.active = true;
+    q.mode = mode;
+    q.startPos = $('quizStartPosSelect').value;
+    q.clipSec = parseFloat($('quizDurationSelect').value);
+    const reqCount = parseInt($('quizCountSelect').value, 10);
+    q.totalQuestions = reqCount === 0 ? 0 : Math.min(reqCount, pool.length);
+    q.vocalCut = $('quizVocalCutCheck').checked;
+    q.fastSpeed = $('quizFastSpeedCheck').checked;
+    q.pool = pool;
+    q.queue = shuffleArray(pool);
+    q.index = 0;
+    q.score = 0;
+    q.combo = 0;
+    q.maxCombo = 0;
+    q.correctCount = 0;
+    q.times = [];
+    q.records = [];
+
+    if (q.vocalCut) { state.vocalCancel = 0.95; applyVocalCancel(); }
+    if (q.fastSpeed) { state.speed = 1.5; applyPlaybackSpeed(); }
+
+    $('quizSetupView').classList.add('hidden');
+    $('quizResultView').classList.add('hidden');
+    $('quizPlayView').classList.remove('hidden');
+
+    loadQuizQuestion();
+  }
+
+  async function loadQuizQuestion() {
+    const q = state.quiz;
+    if (q.totalQuestions > 0 && q.index >= q.totalQuestions) {
+      return finishIntroQuiz();
+    }
+    if (q.index >= q.queue.length) {
+      q.queue = q.queue.concat(shuffleArray(q.pool));
+    }
+
+    const track = q.queue[q.index];
+    q.currentTrack = track;
+    q.revealed = false;
+    q.listenFull = false;
+    q.elapsedSec = 0;
+
+    // 再生開始位置計算
+    const dur = track.duration || 0;
+    if (q.startPos === 'random' && dur > 15) {
+      const minStart = dur * 0.2;
+      const maxStart = Math.max(minStart, dur * 0.75 - Math.max(3, q.clipSec));
+      q.clipStart = minStart + Math.random() * Math.max(1, maxStart - minStart);
+    } else {
+      q.clipStart = 0;
+    }
+    q.clipEnd = q.clipSec > 0 ? (q.clipStart + q.clipSec) : null;
+
+    // HUD更新
+    $('quizProgressBadge').textContent = q.totalQuestions > 0
+      ? `Q${q.index + 1} / ${q.totalQuestions}`
+      : `Q${q.index + 1} (エンドレス)`;
+    $('quizScoreVal').textContent = q.score;
+    $('quizComboVal').textContent = q.combo;
+    $('quizTimerVal').textContent = '0.00s';
+    $('quizStatusIcon').textContent = '🎵';
+    $('quizStatusIcon').classList.add('playing');
+    $('quizStatusText').textContent = q.clipSec > 0
+      ? `♪ ${q.clipSec}秒間 再生中... この曲は何？`
+      : '♪ 再生中... この曲は何？';
+
+    $('quizRevealBox').classList.add('hidden');
+    $('btnQuizExtend').classList.toggle('hidden', q.clipSec <= 0);
+    $('btnQuizGiveUp').classList.remove('hidden');
+
+    // モード別UI切替
+    $('quizBuzzerWrap').classList.toggle('hidden', q.mode !== 'buzzer');
+    $('quizChoicesWrap').classList.toggle('hidden', q.mode !== 'choice4');
+    $('quizSelfWrap').classList.toggle('hidden', q.mode !== 'self');
+    if (q.mode === 'self') {
+      $('btnQuizShowSelfAnswer').classList.remove('hidden');
+      $('quizSelfJudgeRow').classList.add('hidden');
+    }
+
+    if (q.mode === 'choice4' || q.mode === 'buzzer') {
+      buildQuizChoices(track);
+    }
+
+    applyQuizSpoilersMask(true);
+    await playQuizAudioClip(q.clipStart, q.clipEnd);
+
+    // 経過タイマー開始
+    clearInterval(q.timerInterval);
+    q.questionStartMs = performance.now();
+    q.timerInterval = setInterval(() => {
+      if (!q.active || q.revealed) return;
+      q.elapsedSec = (performance.now() - q.questionStartMs) / 1000;
+      $('quizTimerVal').textContent = `${q.elapsedSec.toFixed(2)}s`;
+    }, 50);
+  }
+
+  async function playQuizAudioClip(startSec, endSec) {
+    const q = state.quiz;
+    const track = q.currentTrack;
+    if (!track) return;
+    await initAudioGraph();
+
+    if (mediaEl.src !== track.url) {
+      mediaEl.src = track.url;
+      await new Promise((resolve) => {
+        const done = () => resolve();
+        mediaEl.addEventListener('loadedmetadata', done, { once: true });
+        setTimeout(done, 1200);
+      });
+    }
+    q.clipEnd = endSec;
+    mediaEl.currentTime = Math.max(0, startSec);
+    applyPlaybackSpeed();
+    mediaEl.volume = parseFloat($('volumeSlider').value);
+
+    try {
+      await mediaEl.play();
+      $('quizStatusIcon').classList.add('playing');
+      $('btnPlayPause').textContent = '⏸';
+      syncNativePlaybackState(true);
+    } catch {}
+  }
+
+  function buildQuizChoices(correctTrack) {
+    const q = state.quiz;
+    const others = shuffleArray(q.pool.filter((t) => t.id !== correctTrack.id)).slice(0, 3);
+    const options = shuffleArray([correctTrack, ...others]);
+
+    const wrap = $('quizChoicesWrap');
+    wrap.innerHTML = '';
+    options.forEach((opt) => {
+      const btn = document.createElement('button');
+      btn.className = 'quiz-choice-btn';
+      btn.dataset.trackId = opt.id;
+      btn.textContent = opt.name;
+      btn.onclick = () => submitQuizChoice(opt.id);
+      wrap.appendChild(btn);
+    });
+  }
+
+  function handleQuizBuzzer() {
+    const q = state.quiz;
+    if (!q.active || q.revealed) return;
+    clearInterval(q.timerInterval);
+    q.elapsedSec = (performance.now() - q.questionStartMs) / 1000;
+    $('quizTimerVal').textContent = `${q.elapsedSec.toFixed(2)}s`;
+    mediaEl.pause();
+    $('quizStatusIcon').classList.remove('playing');
+    $('quizStatusIcon').textContent = '🚨';
+    $('quizStatusText').textContent = `早押し！ (${q.elapsedSec.toFixed(2)}秒) 曲名を選んでください！`;
+    $('quizBuzzerWrap').classList.add('hidden');
+    $('quizChoicesWrap').classList.remove('hidden');
+  }
+
+  function submitQuizChoice(selectedId) {
+    const q = state.quiz;
+    if (!q.active || q.revealed) return;
+    const isCorrect = selectedId === q.currentTrack.id;
+
+    $('quizChoicesWrap').querySelectorAll('.quiz-choice-btn').forEach((btn) => {
+      btn.disabled = true;
+      if (btn.dataset.trackId === q.currentTrack.id) btn.classList.add('correct');
+      else if (btn.dataset.trackId === selectedId && !isCorrect) btn.classList.add('wrong');
+    });
+
+    revealQuizAnswer(isCorrect);
+  }
+
+  function revealQuizAnswer(isCorrect, gaveUp = false) {
+    const q = state.quiz;
+    clearInterval(q.timerInterval);
+    if (q.elapsedSec === 0) q.elapsedSec = (performance.now() - q.questionStartMs) / 1000;
+    q.revealed = true;
+    mediaEl.pause();
+    $('quizStatusIcon').classList.remove('playing');
+    $('btnQuizGiveUp').classList.add('hidden');
+    $('quizBuzzerWrap').classList.add('hidden');
+    $('quizSelfWrap').classList.add('hidden');
+
+    let gained = 0;
+    if (isCorrect) {
+      q.correctCount++;
+      q.combo++;
+      if (q.combo > q.maxCombo) q.maxCombo = q.combo;
+      const speedBonus = Math.max(0, Math.round((10 - Math.min(10, q.elapsedSec)) * 30));
+      const comboBonus = (q.combo - 1) * 50;
+      const hardBonus = (q.clipSec > 0 && q.clipSec <= 1 ? 150 : 0) + (q.vocalCut ? 100 : 0) + (q.fastSpeed ? 80 : 0);
+      gained = 100 + speedBonus + comboBonus + hardBonus;
+      q.score += gained;
+      q.times.push(q.elapsedSec);
+    } else {
+      q.combo = 0;
+    }
+
+    q.records.push({
+      track: q.currentTrack,
+      correct: isCorrect,
+      time: q.elapsedSec
+    });
+
+    $('quizScoreVal').textContent = q.score;
+    $('quizComboVal').textContent = q.combo;
+    $('quizStatusIcon').textContent = isCorrect ? '🎉' : '😢';
+    $('quizStatusText').textContent = isCorrect ? `正解！ +${gained} pt` : (gaveUp ? 'ギブアップ！' : '残念… 不正解！');
+
+    $('quizJudgeTitle').textContent = isCorrect ? `⭕ 正解！ (+${gained} pt)` : (gaveUp ? '🏳️ 答えはこちら' : '❌ 不正解…');
+    $('quizAnswerName').textContent = q.currentTrack.name;
+    $('quizAnswerMeta').textContent = `回答タイム: ${q.elapsedSec.toFixed(2)}秒${q.currentTrack.sourceZip ? ` • 📦 ${q.currentTrack.sourceZip}` : ''}`;
+
+    const isLast = q.totalQuestions > 0 && (q.index + 1 >= q.totalQuestions);
+    $('btnQuizNext').textContent = isLast ? '🏁 結果を見る' : '次の問題へ ➔';
+    $('quizRevealBox').classList.remove('hidden');
+
+    syncNativePlaybackState(false);
+  }
+
+  function finishIntroQuiz() {
+    const q = state.quiz;
+    const total = q.records.length;
+    const rate = total ? Math.round((q.correctCount / total) * 100) : 0;
+    const avg = q.times.length ? (q.times.reduce((a, b) => a + b, 0) / q.times.length) : 0;
+
+    let isNewRecord = false;
+    if (q.score > state.quizBestScore) {
+      state.quizBestScore = q.score;
+      isNewRecord = true;
+      saveMeta();
+    }
+
+    $('quizFinalScore').textContent = q.score;
+    $('quizResCorrect').textContent = `${q.correctCount} / ${total}`;
+    $('quizResRate').textContent = `${rate}%`;
+    $('quizResAvgTime').textContent = `${avg.toFixed(2)}s`;
+    $('quizResMaxCombo').textContent = q.maxCombo;
+    $('quizNewRecordBadge').classList.toggle('hidden', !isNewRecord);
+    $('quizBestScore').textContent = state.quizBestScore;
+
+    const listWrap = $('quizHistoryList');
+    listWrap.innerHTML = '';
+    q.records.forEach((rec, i) => {
+      const row = document.createElement('div');
+      row.className = 'quiz-hist-row';
+      row.innerHTML = `
+        <span>${rec.correct ? '⭕' : '❌'} Q${i + 1}</span>
+        <span class="quiz-hist-name">${escapeHtml(rec.track.name)}</span>
+        <span class="muted">${rec.time.toFixed(2)}s ▶</span>
+      `;
+      row.onclick = () => {
+        restoreAfterQuiz();
+        switchTab('media');
+        playTrack(rec.track.id);
+      };
+      listWrap.appendChild(row);
+    });
+
+    restoreAfterQuiz();
+    $('quizPlayView').classList.add('hidden');
+    $('quizResultView').classList.remove('hidden');
+  }
+
+  // ==========================================
+  // アップデート & リモート管理者機能
+  // ==========================================
   async function fetchRemoteConfig() {
     if (!CFG.githubOwner || !CFG.githubRepo) return;
     try {
@@ -322,14 +725,12 @@
     } else {
       $('announcementBar').classList.add('hidden');
     }
-
     if (rc.maintenance && rc.maintenance.enabled && !state.adminBypassMaint) {
       $('maintenanceMsg').textContent = rc.maintenance.message || '現在メンテナンス中です。';
       $('maintenanceOverlay').classList.remove('hidden');
     } else {
       $('maintenanceOverlay').classList.add('hidden');
     }
-
     state.forceUpdateRequired = Boolean(rc.minRequiredVersion && compareVersions(rc.minRequiredVersion, installedVersion) > 0);
   }
 
@@ -440,6 +841,9 @@
     } catch (e) { toast(`❌ 配信エラー: ${e.message}`); }
   }
 
+  // ==========================================
+  // Web Audio API（カラオケ・ピッチ・EQ・リバーブ）
+  // ==========================================
   const PITCH_WORKLET_CODE = `
     class PitchShiftProcessor extends AudioWorkletProcessor {
       static get parameterDescriptors() { return [{ name: 'semitones', defaultValue: 0, minValue: -12, maxValue: 12 }]; }
@@ -671,7 +1075,7 @@
     }
     saveMeta(); renderAll();
     toast(`✅ ${added}曲${lyricCount ? `・歌詞${lyricCount}件` : ''}を読み込みました`);
-    if (added > 0 && !state.currentTrackId) playTrack(state.tracks[0].id);
+    if (added > 0 && !state.currentTrackId && !state.quiz.active) playTrack(state.tracks[0].id);
   }
 
   async function handleDirectFiles(files) {
@@ -696,7 +1100,7 @@
     if (zips.length) await handleZipFiles(zips);
     if (added > 0) {
       saveMeta(); renderAll(); toast(`✅ ${added}件を追加しました`);
-      if (!state.currentTrackId && state.tracks.length) playTrack(state.tracks[0].id);
+      if (!state.currentTrackId && state.tracks.length && !state.quiz.active) playTrack(state.tracks[0].id);
     }
   }
 
@@ -721,6 +1125,7 @@
   }
 
   async function playTrack(trackId) {
+    if (state.quiz.active) restoreAfterQuiz();
     const track = state.tracks.find((t) => t.id === trackId);
     if (!track) return;
     await initAudioGraph();
@@ -773,6 +1178,7 @@
   }
 
   async function togglePlay() {
+    if (state.quiz.active) return;
     if (!state.currentTrackId) {
       const v = getVisibleTracks();
       if (v.length) return playTrack(v[0].id);
@@ -791,6 +1197,7 @@
   }
 
   function playNext(auto = false) {
+    if (state.quiz.active) return;
     const list = getVisibleTracks();
     if (!list.length) return;
     if (auto && state.sleepStopAfterTrack) {
@@ -803,17 +1210,13 @@
     }
     if (state.shuffle) return playTrack(list[Math.floor(Math.random() * list.length)].id);
     const idx = list.findIndex((t) => t.id === state.currentTrackId);
-    if (idx + 1 < list.length) {
-      playTrack(list[idx + 1].id);
-    } else if (state.repeat === 'all' || !auto) {
-      playTrack(list[0].id);
-    } else {
-      $('btnPlayPause').textContent = '▶';
-      syncNativePlaybackState(false);
-    }
+    if (idx + 1 < list.length) playTrack(list[idx + 1].id);
+    else if (state.repeat === 'all' || !auto) playTrack(list[0].id);
+    else { $('btnPlayPause').textContent = '▶'; syncNativePlaybackState(false); }
   }
 
   function playPrev() {
+    if (state.quiz.active) return;
     if (mediaEl.currentTime > 3) { mediaEl.currentTime = 0; return; }
     const list = getVisibleTracks();
     if (!list.length) return;
@@ -857,7 +1260,7 @@
   }
 
   function syncLyricsHighlight(t) {
-    if (!activeParsedLyrics.length || document.hidden) return;
+    if (!activeParsedLyrics.length || document.hidden || state.quiz.active) return;
     let act = -1;
     for (let i = 0; i < activeParsedLyrics.length; i++) {
       if (activeParsedLyrics[i].time !== null && t >= activeParsedLyrics[i].time) act = i;
@@ -1075,16 +1478,7 @@
   }
 
   function getVisibleTracks() {
-    let base = [];
-    if (state.currentList === 'all') base = [...state.tracks];
-    else if (state.currentList === 'favorites') base = state.tracks.filter((t) => state.favorites.includes(t.id));
-    else if (state.currentList === 'later') base = state.tracks.filter((t) => state.later.includes(t.id));
-    else if (state.currentList === 'videos') base = state.tracks.filter((t) => t.isVideo);
-    else if (state.currentList === 'history') base = state.history.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean);
-    else {
-      const pl = state.playlists.find((p) => p.id === state.currentList);
-      base = pl ? pl.trackIds.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean) : [];
-    }
+    let base = getTracksByListKey(state.currentList);
     const q = $('searchInput').value.trim().toLowerCase();
     if (q) base = base.filter((t) => t.name.toLowerCase().includes(q) || t.fileName.toLowerCase().includes(q));
     const sort = $('sortSelect').value;
@@ -1139,7 +1533,8 @@
     if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。</p></div>'; return; }
 
     list.forEach((track) => {
-      const isP = track.id === state.currentTrackId, isF = state.favorites.includes(track.id), isL = state.later.includes(track.id);
+      const isP = !state.quiz.active && track.id === state.currentTrackId;
+      const isF = state.favorites.includes(track.id), isL = state.later.includes(track.id);
       const row = document.createElement('div'); row.className = `track-row ${isP ? 'playing' : ''}`;
       row.innerHTML = `
         <div class="track-play-icon">${isP ? '🔊' : (track.isVideo ? '🎬' : '🎵')}</div>
@@ -1184,12 +1579,12 @@
 
   function toggleFavorite(id) {
     state.favorites = state.favorites.includes(id) ? state.favorites.filter((x) => x !== id) : [...state.favorites, id];
-    saveMeta(); updateCounts(); updateStageQuickButtons(); renderTrackList();
+    saveMeta(); updateCounts(); updateStageQuickButtons(); renderTrackList(); updateQuizSourceOptions();
   }
 
   function toggleLater(id) {
     state.later = state.later.includes(id) ? state.later.filter((x) => x !== id) : [...state.later, id];
-    saveMeta(); updateCounts(); updateStageQuickButtons(); renderTrackList();
+    saveMeta(); updateCounts(); updateStageQuickButtons(); renderTrackList(); updateQuizSourceOptions();
   }
 
   function updateStageQuickButtons() {
@@ -1221,7 +1616,7 @@
     const name = prompt('新しいリスト名を入力してください');
     if (!name || !name.trim()) return null;
     const pl = { id: 'pl_' + Date.now().toString(36), name: name.trim(), trackIds: [] };
-    state.playlists.push(pl); saveMeta(); renderCustomPlaylists();
+    state.playlists.push(pl); saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
     return pl;
   }
 
@@ -1236,7 +1631,7 @@
         btn.innerHTML = `<span>${ex ? '✅' : '➕'} ${escapeHtml(pl.name)}</span><span class="count">${pl.trackIds.length}</span>`;
         btn.onclick = () => {
           pl.trackIds = ex ? pl.trackIds.filter((x) => x !== trackId) : [...pl.trackIds, trackId];
-          saveMeta(); renderCustomPlaylists(); openAddToPlaylistModal(trackId);
+          saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions(); openAddToPlaylistModal(trackId);
         };
         wrap.appendChild(btn);
       });
@@ -1245,12 +1640,22 @@
   }
 
   function switchTab(name) {
+    if (state.quiz.active && name !== 'quiz') {
+      restoreAfterQuiz();
+      $('quizPlayView').classList.add('hidden');
+      $('quizResultView').classList.add('hidden');
+      $('quizSetupView').classList.remove('hidden');
+    }
     document.querySelectorAll('.tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.tab === name));
     document.querySelectorAll('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${name}`));
     if (name === 'media') resizeCanvas();
+    if (name === 'quiz') updateQuizSourceOptions();
   }
 
-  function renderAll() { updateCounts(); renderCustomPlaylists(); renderTrackList(); updateConvertSelect(); updateStageQuickButtons(); }
+  function renderAll() {
+    updateCounts(); renderCustomPlaylists(); renderTrackList();
+    updateConvertSelect(); updateStageQuickButtons(); updateQuizSourceOptions();
+  }
 
   function buildEqUI() {
     const wrap = $('eqSlidersContainer'); wrap.innerHTML = '';
@@ -1327,9 +1732,75 @@
     $('btnNewPlaylist').onclick = () => createNamedPlaylist();
     $('btnModalCreatePlaylist').onclick = () => {
       const pl = createNamedPlaylist();
-      if (pl && state.modalTargetTrackId) { pl.trackIds.push(state.modalTargetTrackId); saveMeta(); renderCustomPlaylists(); openAddToPlaylistModal(state.modalTargetTrackId); }
+      if (pl && state.modalTargetTrackId) { pl.trackIds.push(state.modalTargetTrackId); saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions(); openAddToPlaylistModal(state.modalTargetTrackId); }
     };
 
+    // イントロドン用イベント
+    $('btnQuizStart').onclick = () => startIntroQuiz();
+    $('btnQuizBuzzer').onclick = () => handleQuizBuzzer();
+    $('btnQuizReplay').onclick = () => {
+      const q = state.quiz;
+      if (!q.active || !q.currentTrack) return;
+      playQuizAudioClip(q.clipStart, q.listenFull ? null : q.clipEnd);
+    };
+    $('btnQuizExtend').onclick = () => {
+      const q = state.quiz;
+      if (!q.active || !q.currentTrack) return;
+      const newEnd = (q.clipEnd || (q.clipStart + 3)) + 2;
+      playQuizAudioClip(q.clipStart, newEnd);
+      toast('⏩ 再生時間を +2秒 延長しました');
+    };
+    $('btnQuizGiveUp').onclick = () => {
+      if (!state.quiz.active || state.quiz.revealed) return;
+      if (state.quiz.mode === 'choice4' || state.quiz.mode === 'buzzer') {
+        $('quizChoicesWrap').classList.remove('hidden');
+        $('quizChoicesWrap').querySelectorAll('.quiz-choice-btn').forEach((b) => {
+          b.disabled = true;
+          if (b.dataset.trackId === state.quiz.currentTrack.id) b.classList.add('correct');
+        });
+      }
+      revealQuizAnswer(false, true);
+    };
+    $('btnQuizShowSelfAnswer').onclick = () => {
+      const q = state.quiz;
+      if (!q.active || q.revealed) return;
+      clearInterval(q.timerInterval);
+      q.elapsedSec = (performance.now() - q.questionStartMs) / 1000;
+      $('quizTimerVal').textContent = `${q.elapsedSec.toFixed(2)}s`;
+      mediaEl.pause();
+      $('quizStatusIcon').classList.remove('playing');
+      $('quizStatusText').textContent = `答え：${q.currentTrack.name}`;
+      $('btnQuizShowSelfAnswer').classList.add('hidden');
+      $('quizSelfJudgeRow').classList.remove('hidden');
+    };
+    $('btnQuizSelfCorrect').onclick = () => revealQuizAnswer(true);
+    $('btnQuizSelfWrong').onclick = () => revealQuizAnswer(false);
+    $('btnQuizListenFull').onclick = () => {
+      const q = state.quiz;
+      if (!q.currentTrack) return;
+      q.listenFull = true;
+      playQuizAudioClip(q.clipStart, null);
+    };
+    $('btnQuizNext').onclick = () => {
+      state.quiz.index++;
+      loadQuizQuestion();
+    };
+    $('btnQuizQuit').onclick = () => {
+      if (state.quiz.records.length > 0) finishIntroQuiz();
+      else {
+        restoreAfterQuiz();
+        $('quizPlayView').classList.add('hidden');
+        $('quizSetupView').classList.remove('hidden');
+      }
+    };
+    $('btnQuizRetry').onclick = () => startIntroQuiz();
+    $('btnQuizBackSetup').onclick = () => {
+      $('quizResultView').classList.add('hidden');
+      $('quizSetupView').classList.remove('hidden');
+      updateQuizSourceOptions();
+    };
+
+    // 通常プレーヤー操作
     $('btnPlayPause').onclick = () => togglePlay();
     $('btnNext').onclick = () => playNext(false);
     $('btnPrev').onclick = () => playPrev();
@@ -1346,14 +1817,31 @@
     mediaEl.onpause = () => { $('btnPlayPause').textContent = '▶'; syncNativePlaybackState(false); };
     mediaEl.ontimeupdate = () => {
       if (!isFinite(mediaEl.duration)) return;
+      // イントロドン再生秒数リミット
+      if (state.quiz.active) {
+        if (!state.quiz.listenFull && state.quiz.clipEnd !== null && mediaEl.currentTime >= state.quiz.clipEnd) {
+          mediaEl.pause();
+          $('quizStatusIcon').classList.remove('playing');
+        }
+        return;
+      }
       $('currentTime').textContent = formatTime(mediaEl.currentTime);
       $('totalTime').textContent = formatTime(mediaEl.duration);
       $('seekBar').value = (mediaEl.currentTime / mediaEl.duration) * 100;
       if (state.loopA !== null && state.loopB !== null && mediaEl.currentTime >= state.loopB) mediaEl.currentTime = state.loopA;
       syncLyricsHighlight(mediaEl.currentTime);
     };
-    mediaEl.onended = () => playNext(true);
-    $('seekBar').oninput = (e) => { if (isFinite(mediaEl.duration)) mediaEl.currentTime = (parseFloat(e.target.value) / 100) * mediaEl.duration; };
+    mediaEl.onended = () => {
+      if (state.quiz.active) {
+        $('quizStatusIcon').classList.remove('playing');
+        return;
+      }
+      playNext(true);
+    };
+    $('seekBar').oninput = (e) => {
+      if (state.quiz.active) return;
+      if (isFinite(mediaEl.duration)) mediaEl.currentTime = (parseFloat(e.target.value) / 100) * mediaEl.duration;
+    };
 
     $('btnVisMode').onclick = () => { state.visMode = (state.visMode + 1) % 3; $('btnVisMode').textContent = `📊 表示: ${['バー','サークル','波形'][state.visMode]}`; };
     $('btnKeepScreen').onclick = () => {
@@ -1472,7 +1960,7 @@
   }
 
   async function boot() {
-    loadMeta(); buildEqUI(); bindEvents(); resizeCanvas(); renderVisualLoop();
+    loadMeta(); buildEqUI(); bindEvents(); resizeCanvas(); renderVisualLoop(); updateQuizSourceOptions();
     try {
       await openDB();
       const saved = await loadTracksFromDB();

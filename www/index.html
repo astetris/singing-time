@@ -100,10 +100,12 @@
         <div class="stage-tabs">
           <button class="tab-btn active" data-tab="media">🎬 プレーヤー</button>
           <button class="tab-btn" data-tab="karaoke">🎤 カラオケ＆歌詞</button>
+          <button class="tab-btn" data-tab="quiz">🎮 イントロドン</button>
           <button class="tab-btn" data-tab="eq">🎛️ EQ・音響</button>
           <button class="tab-btn" data-tab="convert">🔄 変換・共有</button>
         </div>
 
+        <!-- TAB 1: プレーヤー -->
         <div id="tab-media" class="tab-panel active">
           <div class="media-stage">
             <video id="mediaPlayer" class="video-element hidden" playsinline crossorigin="anonymous"></video>
@@ -130,6 +132,7 @@
           </div>
         </div>
 
+        <!-- TAB 2: カラオケ＆歌詞 -->
         <div id="tab-karaoke" class="tab-panel">
           <div class="karaoke-grid">
             <div class="karaoke-controls">
@@ -233,6 +236,161 @@
           </div>
         </div>
 
+        <!-- TAB 3: イントロドン (曲当てクイズ) -->
+        <div id="tab-quiz" class="tab-panel">
+          <!-- 設定画面 -->
+          <div id="quizSetupView" class="quiz-box">
+            <div class="quiz-header-row">
+              <div>
+                <h3>🎮 イントロドン！曲当てクイズ</h3>
+                <p class="muted">読み込んだ曲からランダム出題！出題中は曲名を完全ガードします。</p>
+              </div>
+              <div class="quiz-highscore-badge">
+                🏆 BEST: <strong id="quizBestScore">0</strong> pt
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label>出題対象リスト</label>
+                <select id="quizSourceSelect"></select>
+              </div>
+              <div class="form-group">
+                <label>ゲームモード</label>
+                <select id="quizModeSelect">
+                  <option value="choice4">4択クイズ（定番）</option>
+                  <option value="buzzer">早押し4択（スピード勝負）</option>
+                  <option value="self">自己採点（みんなでワイワイ）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label>再生箇所</label>
+                <select id="quizStartPosSelect">
+                  <option value="intro">イントロ（冒頭 0秒〜）</option>
+                  <option value="random">ランダム区間（曲の途中から）</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>再生秒数</label>
+                <select id="quizDurationSelect">
+                  <option value="0.5">0.5秒（超ムズ！）</option>
+                  <option value="1">1秒（上級）</option>
+                  <option value="3" selected>3秒（標準）</option>
+                  <option value="5">5秒（やさしい）</option>
+                  <option value="0">無制限（止めるまで）</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid">
+              <div class="form-group">
+                <label>問題数</label>
+                <select id="quizCountSelect">
+                  <option value="5">5問</option>
+                  <option value="10" selected>10問</option>
+                  <option value="20">20問</option>
+                  <option value="0">エンドレス</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label>縛りオプション（上級者向け）</label>
+                <div class="quiz-checks">
+                  <label class="checkbox-inline" style="margin-top:2px;">
+                    <input type="checkbox" id="quizVocalCutCheck" />
+                    カラオケ音源で出題
+                  </label>
+                  <label class="checkbox-inline" style="margin-top:4px;">
+                    <input type="checkbox" id="quizFastSpeedCheck" />
+                    1.5倍速で出題
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <button id="btnQuizStart" class="btn btn-primary quiz-start-btn">🎵 イントロドン開始！</button>
+          </div>
+
+          <!-- プレイ画面 -->
+          <div id="quizPlayView" class="quiz-box hidden">
+            <div class="quiz-hud">
+              <span id="quizProgressBadge" class="stage-badge" style="margin:0;">Q1 / 10</span>
+              <div class="quiz-hud-stats">
+                <span>スコア: <strong id="quizScoreVal">0</strong></span>
+                <span>コンボ: <strong id="quizComboVal" class="highlight-val">0</strong></span>
+                <span>タイム: <strong id="quizTimerVal">0.00s</strong></span>
+              </div>
+              <button id="btnQuizQuit" class="mini-btn">終了</button>
+            </div>
+
+            <div class="quiz-stage-box">
+              <div id="quizStatusIcon" class="quiz-pulse-icon">🎵</div>
+              <div id="quizStatusText" class="quiz-status-text">再生中... この曲は何？</div>
+              <div class="quiz-clip-actions">
+                <button id="btnQuizReplay" class="btn btn-sm">🔁 もう1回聴く</button>
+                <button id="btnQuizExtend" class="btn btn-sm">⏩ +2秒ヒント</button>
+                <button id="btnQuizGiveUp" class="btn btn-sm btn-danger">🏳️ ギブアップ</button>
+              </div>
+            </div>
+
+            <!-- 早押しボタンエリア -->
+            <div id="quizBuzzerWrap" class="quiz-buzzer-wrap hidden">
+              <button id="btnQuizBuzzer" class="quiz-buzzer-btn">
+                <span>🚨</span>
+                <strong>早押し！</strong>
+                <small>分かったらタップ</small>
+              </button>
+            </div>
+
+            <!-- 4択ボタンエリア -->
+            <div id="quizChoicesWrap" class="quiz-choices-grid hidden"></div>
+
+            <!-- 自己採点モードエリア -->
+            <div id="quizSelfWrap" class="quiz-self-wrap hidden">
+              <button id="btnQuizShowSelfAnswer" class="btn btn-primary" style="width:100%; padding:13px;">👀 答えを見る</button>
+              <div id="quizSelfJudgeRow" class="quiz-self-judge hidden">
+                <button id="btnQuizSelfCorrect" class="btn btn-success">⭕ 正解！</button>
+                <button id="btnQuizSelfWrong" class="btn btn-danger">❌ 不正解</button>
+              </div>
+            </div>
+
+            <!-- 正解発表＆次へパネル -->
+            <div id="quizRevealBox" class="quiz-reveal-box hidden">
+              <div id="quizJudgeTitle" class="quiz-judge-title">⭕ 正解！</div>
+              <div id="quizAnswerName" class="quiz-answer-name"></div>
+              <div id="quizAnswerMeta" class="muted"></div>
+              <div class="quiz-reveal-actions">
+                <button id="btnQuizListenFull" class="btn btn-secondary btn-sm">🎧 続きを聴く</button>
+                <button id="btnQuizNext" class="btn btn-primary">次の問題へ ➔</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 結果画面 -->
+          <div id="quizResultView" class="quiz-box hidden">
+            <div class="quiz-result-hero">
+              <div id="quizNewRecordBadge" class="stage-badge hidden">🎉 NEW HIGH SCORE!</div>
+              <h3>🏁 結果発表</h3>
+              <div class="quiz-final-score"><span id="quizFinalScore">0</span> pt</div>
+              <div class="quiz-result-stats">
+                <div><small>正答数</small><strong id="quizResCorrect">0 / 0</strong></div>
+                <div><small>正答率</small><strong id="quizResRate">0%</strong></div>
+                <div><small>平均タイム</small><strong id="quizResAvgTime">0.00s</strong></div>
+                <div><small>最大コンボ</small><strong id="quizResMaxCombo">0</strong></div>
+              </div>
+            </div>
+            <div class="section-title" style="margin-top:12px;">出題された曲（タップで復習再生）</div>
+            <div id="quizHistoryList" class="quiz-history-list"></div>
+            <div class="convert-actions" style="justify-content: center; margin-top: 14px;">
+              <button id="btnQuizRetry" class="btn btn-primary">🔁 同じ設定でもう1回</button>
+              <button id="btnQuizBackSetup" class="btn btn-secondary">⚙️ 設定に戻る</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB 4: イコライザー -->
         <div id="tab-eq" class="tab-panel">
           <div class="eq-header">
             <div class="eq-presets">
@@ -256,6 +414,7 @@
           </div>
         </div>
 
+        <!-- TAB 5: 変換・共有 -->
         <div id="tab-convert" class="tab-panel">
           <div class="convert-box">
             <h3>🔄 拡張子変換・動画から音声抽出・共有</h3>
