@@ -60,7 +60,6 @@
       <button id="btnExportZip" class="icon-btn" title="現在のリストをZIP保存">💾</button>
       <button id="btnStorageModal" class="icon-btn" title="設定・アップデート">⚙️</button>
     </div>
-    <!-- AndroidのファイルピッカーでAAC/MP3/MP4/ZIPがグレーアウトしないようaccept制限を解除 -->
     <input type="file" id="zipInput" multiple hidden />
     <input type="file" id="fileInput" multiple hidden />
     <input type="file" id="lyricsInput" hidden />
@@ -562,6 +561,10 @@
       <label class="checkbox-inline" style="margin: 10px 0;">
         <input type="checkbox" id="autoSaveDbCheck" checked />
         読み込んだ曲・動画を端末内に自動保存する
+      </label>
+      <label class="checkbox-inline" style="margin: 8px 0;">
+        <input type="checkbox" id="autoPlaylistFromFolderCheck" checked />
+        ZIP内の1つ上のフォルダ名で自動的にリストを作成する
       </label>
       <p class="muted" style="margin: 8px 0;">💡 ヒント：ホーム画面を長押し →「ウィジェット」から「シンギング タイム」を追加できます。</p>
       <div class="modal-footer" style="justify-content: space-between; margin-top: 14px;">
