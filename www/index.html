@@ -458,6 +458,7 @@
         </div>
       </section>
 
+      <!-- 下部：曲リスト（複数選択・一括操作対応） -->
       <section class="list-card">
         <div class="list-toolbar">
           <div class="list-title-wrap">
@@ -472,8 +473,32 @@
               <option value="name_desc">名前順 (Z→A)</option>
               <option value="type">動画/音声別</option>
             </select>
+            <button id="btnToggleSelectMode" class="btn btn-sm">☑️ 複数選択</button>
           </div>
         </div>
+
+        <!-- 複数選択＆一括操作バー -->
+        <div id="bulkActionBar" class="bulk-bar hidden">
+          <div class="bulk-top-row">
+            <div class="bulk-select-tools">
+              <strong id="bulkSelectedCount" class="highlight-val">0件選択中</strong>
+              <button id="btnBulkSelectAll" class="mini-btn">全選択</button>
+              <button id="btnBulkSelectRange" class="mini-btn" title="選択した一番上と一番下の間をすべて選択">範囲一括</button>
+              <button id="btnBulkInvert" class="mini-btn">反転</button>
+              <button id="btnBulkClear" class="mini-btn">解除</button>
+            </div>
+            <button id="btnBulkDone" class="mini-btn bulk-done-btn">完了</button>
+          </div>
+          <div class="bulk-actions-row">
+            <button id="btnBulkAddPlaylist" class="btn btn-sm btn-primary">📁 リスト追加</button>
+            <button id="btnBulkFav" class="btn btn-sm">❤️ お気に入り</button>
+            <button id="btnBulkLater" class="btn btn-sm">⏰ 後で聴く</button>
+            <button id="btnBulkExportZip" class="btn btn-sm">📦 ZIP保存</button>
+            <button id="btnBulkRemoveFromPl" class="btn btn-sm hidden">➖ リストから外す</button>
+            <button id="btnBulkDelete" class="btn btn-sm btn-danger">🗑️ 一括削除</button>
+          </div>
+        </div>
+
         <div id="trackListContainer" class="track-list">
           <div class="empty-state">
             <p>「🎵 曲・動画」または「📦 ZIP」から、MP3・AAC・MP4・WAV・ZIPなどをまとめて読み込めます。</p>
@@ -518,7 +543,7 @@
   <div id="addToPlaylistModal" class="modal hidden">
     <div class="modal-content">
       <div class="modal-header">
-        <h3>📋 リストに追加</h3>
+        <h3 id="addToPlaylistTitle">📋 リストに追加</h3>
         <button class="modal-close" data-close="addToPlaylistModal">✕</button>
       </div>
       <div id="modalPlaylistOptions" class="modal-list"></div>
@@ -566,7 +591,7 @@
         <input type="checkbox" id="autoPlaylistFromFolderCheck" checked />
         ZIP内の1つ上のフォルダ名で自動的にリストを作成する
       </label>
-      <p class="muted" style="margin: 8px 0;">💡 ヒント：ホーム画面を長押し →「ウィジェット」から「シンギング タイム」を追加できます。</p>
+      <p class="muted" style="margin: 8px 0;">💡 ヒント：曲リストは長押しでも複数選択モードに切り替えられます。</p>
       <div class="modal-footer" style="justify-content: space-between; margin-top: 14px;">
         <button id="btnClearDb" class="btn btn-danger btn-sm">🗑️ 保存曲データを全削除</button>
         <button class="btn btn-secondary btn-sm" data-close="storageModal">閉じる</button>

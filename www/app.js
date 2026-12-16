@@ -94,7 +94,10 @@
     sleepEndTime: null,
     sleepStopAfterTrack: false,
     sleepTimerInterval: null,
-    modalTargetTrackId: null,
+    // 複数選択＆モーダル対象
+    selectionMode: false,
+    selectedIds: new Set(),
+    modalTargetTrackIds: [],
     latestRelease: null,
     forceUpdateRequired: false,
     remoteConfig: {
@@ -129,7 +132,7 @@
   const canvas = $('visualizerCanvas');
   const ctx2d = canvas.getContext('2d');
 
-  // ネイティブ連携（通知バー・ウィジェット・外部ファイル受信）
+  // ネイティブ連携
   function syncNativePlaybackState(forceIsPlaying = null) {
     if (!nativeBridge || !nativeBridge.updatePlaybackState) return;
     if (state.quiz.active && !state.quiz.revealed) {
@@ -168,10 +171,7 @@
 
   async function pullIncomingNativeFiles() {
     if (!nativeBridge || !nativeBridge.getPendingImportsJson) return;
-    if (isPullingIncoming) {
-      pullIncomingQueued = true;
-      return;
-    }
+    if (isPullingIncoming) { pullIncomingQueued = true; return; }
     isPullingIncoming = true;
     try {
       do {
@@ -195,14 +195,10 @@
             await new Promise((r) => setTimeout(r, 0));
           }
           try { nativeBridge.releaseIncomingFile(item.id); } catch {}
-          if (chunks.length > 0) {
-            receivedFiles.push(new File(chunks, item.name, { type: item.mime || '' }));
-          }
+          if (chunks.length > 0) receivedFiles.push(new File(chunks, item.name, { type: item.mime || '' }));
         }
 
-        if (receivedFiles.length > 0) {
-          await handleUnifiedFiles(receivedFiles, { autoPlayNew: true });
-        }
+        if (receivedFiles.length > 0) await handleUnifiedFiles(receivedFiles, { autoPlayNew: true });
       } while (pullIncomingQueued);
     } catch (err) {
       console.error('pullIncomingNativeFiles error:', err);
@@ -212,9 +208,7 @@
     }
   }
 
-  window.__onNativeIncomingFiles = () => {
-    pullIncomingNativeFiles();
-  };
+  window.__onNativeIncomingFiles = () => { pullIncomingNativeFiles(); };
 
   // IndexedDB & LocalStorage
   const DB_NAME = 'SingingTimeAndroidDB';
@@ -333,7 +327,7 @@
 
   function getParentFolderName(entryPath) {
     const parts = normalizeZipPath(entryPath).split('/').filter((seg) => seg && seg !== '.');
-    if (parts.length < 2) return null; // ZIPルート直下
+    if (parts.length < 2) return null;
     const parent = parts[parts.length - 2].trim();
     if (!parent || parent === '__MACOSX') return null;
     return parent;
@@ -354,9 +348,7 @@
   }
 
   function guessMimeType(ext, isVideo, originalType = '') {
-    if (originalType && (originalType.startsWith('audio/') || originalType.startsWith('video/'))) {
-      return originalType;
-    }
+    if (originalType && (originalType.startsWith('audio/') || originalType.startsWith('video/'))) return originalType;
     if (MIME_BY_EXT[ext]) return MIME_BY_EXT[ext];
     return isVideo ? 'video/mp4' : 'audio/mpeg';
   }
@@ -364,13 +356,8 @@
   function classifyMediaFile(fileName, mimeType = '') {
     const ext = getExt(fileName);
     const mime = String(mimeType || '').toLowerCase();
-
-    if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') {
-      return { kind: 'zip', ext: 'zip' };
-    }
-    if (LYRIC_EXTS.includes(ext) || mime === 'text/plain') {
-      return { kind: 'lyric', ext: ext || 'txt' };
-    }
+    if (ext === 'zip' || mime === 'application/zip' || mime === 'application/x-zip-compressed') return { kind: 'zip', ext: 'zip' };
+    if (LYRIC_EXTS.includes(ext) || mime === 'text/plain') return { kind: 'lyric', ext: ext || 'txt' };
     if (VIDEO_EXTS.includes(ext) || mime.startsWith('video/')) {
       const resolvedExt = ext || EXT_BY_MIME[mime] || 'mp4';
       return { kind: 'video', ext: resolvedExt, mime: guessMimeType(resolvedExt, true, mime) };
@@ -469,7 +456,6 @@
     toast(`⬇️ ${fileName} を保存しました`);
   }
 
-  // 親フォルダ名でプレイリストを取得・自動作成して曲を追加
   function addTrackToFolderPlaylist(folderName, trackId) {
     if (!folderName) return { created: false, playlist: null };
     let pl = state.playlists.find((p) => p.name === folderName);
@@ -479,10 +465,180 @@
       state.playlists.push(pl);
       created = true;
     }
-    if (!pl.trackIds.includes(trackId)) {
-      pl.trackIds.push(trackId);
-    }
+    if (!pl.trackIds.includes(trackId)) pl.trackIds.push(trackId);
     return { created, playlist: pl };
+  }
+
+  // ==========================================
+  // 複数選択＆一括操作エンジン
+  // ==========================================
+  function setSelectionMode(enabled, initialTrackId = null) {
+    state.selectionMode = Boolean(enabled);
+    if (!state.selectionMode) {
+      state.selectedIds.clear();
+    } else if (initialTrackId) {
+      state.selectedIds.add(initialTrackId);
+    }
+    updateBulkUI();
+    renderTrackList();
+  }
+
+  function toggleTrackSelection(trackId) {
+    if (state.selectedIds.has(trackId)) state.selectedIds.delete(trackId);
+    else state.selectedIds.add(trackId);
+    updateBulkUI();
+    renderTrackList();
+  }
+
+  function getSelectedValidIds() {
+    const validSet = new Set(state.tracks.map((t) => t.id));
+    for (const id of [...state.selectedIds]) {
+      if (!validSet.has(id)) state.selectedIds.delete(id);
+    }
+    return [...state.selectedIds];
+  }
+
+  function updateBulkUI() {
+    const ids = getSelectedValidIds();
+    const visible = getVisibleTracks();
+    const allVisibleSelected = visible.length > 0 && visible.every((t) => state.selectedIds.has(t.id));
+    const isCustomPlaylist = state.playlists.some((p) => p.id === state.currentList);
+
+    $('btnToggleSelectMode').classList.toggle('active-toggle', state.selectionMode);
+    $('btnToggleSelectMode').textContent = state.selectionMode ? '☑️ 選択中' : '☑️ 複数選択';
+    $('bulkActionBar').classList.toggle('hidden', !state.selectionMode);
+    $('bulkSelectedCount').textContent = `${ids.length}件選択中`;
+    $('btnBulkSelectAll').textContent = allVisibleSelected ? '全解除' : '全選択';
+    $('btnBulkRemoveFromPl').classList.toggle('hidden', !isCustomPlaylist);
+  }
+
+  function bulkSelectAllVisible() {
+    const visible = getVisibleTracks();
+    if (!visible.length) return;
+    const allSelected = visible.every((t) => state.selectedIds.has(t.id));
+    if (allSelected) {
+      visible.forEach((t) => state.selectedIds.delete(t.id));
+    } else {
+      visible.forEach((t) => state.selectedIds.add(t.id));
+    }
+    updateBulkUI();
+    renderTrackList();
+  }
+
+  function bulkSelectRangeVisible() {
+    const visible = getVisibleTracks();
+    const indices = [];
+    visible.forEach((t, idx) => {
+      if (state.selectedIds.has(t.id)) indices.push(idx);
+    });
+    if (indices.length < 2) {
+      return toast('範囲の「先頭」と「末尾」の2曲にチェックを入れてから押してください');
+    }
+    const start = indices[0];
+    const end = indices[indices.length - 1];
+    for (let i = start; i <= end; i++) {
+      state.selectedIds.add(visible[i].id);
+    }
+    updateBulkUI();
+    renderTrackList();
+    toast(`☑️ ${end - start + 1}件を範囲一括選択しました`);
+  }
+
+  function bulkInvertVisible() {
+    const visible = getVisibleTracks();
+    visible.forEach((t) => {
+      if (state.selectedIds.has(t.id)) state.selectedIds.delete(t.id);
+      else state.selectedIds.add(t.id);
+    });
+    updateBulkUI();
+    renderTrackList();
+  }
+
+  function bulkToggleFavorites() {
+    const ids = getSelectedValidIds();
+    if (!ids.length) return toast('曲を選択してください');
+    const allFav = ids.every((id) => state.favorites.includes(id));
+    if (allFav) {
+      state.favorites = state.favorites.filter((id) => !ids.includes(id));
+      toast(`🤍 ${ids.length}件をお気に入りから外しました`);
+    } else {
+      const set = new Set([...state.favorites, ...ids]);
+      state.favorites = [...set];
+      toast(`❤️ ${ids.length}件をお気に入りに追加しました`);
+    }
+    saveMeta(); renderAll(); updateBulkUI();
+  }
+
+  function bulkToggleLater() {
+    const ids = getSelectedValidIds();
+    if (!ids.length) return toast('曲を選択してください');
+    const allLater = ids.every((id) => state.later.includes(id));
+    if (allLater) {
+      state.later = state.later.filter((id) => !ids.includes(id));
+      toast(`⏰ ${ids.length}件を「後で聴く」から外しました`);
+    } else {
+      const set = new Set([...state.later, ...ids]);
+      state.later = [...set];
+      toast(`⏰ ${ids.length}件を「後で聴く」に追加しました`);
+    }
+    saveMeta(); renderAll(); updateBulkUI();
+  }
+
+  function bulkRemoveFromCurrentPlaylist() {
+    const pl = state.playlists.find((p) => p.id === state.currentList);
+    if (!pl) return;
+    const ids = getSelectedValidIds();
+    if (!ids.length) return toast('外す曲を選択してください');
+    pl.trackIds = pl.trackIds.filter((id) => !ids.includes(id));
+    state.selectedIds.clear();
+    saveMeta(); renderAll(); updateBulkUI();
+    toast(`➖ 「${pl.name}」から ${ids.length}件を外しました`);
+  }
+
+  async function bulkDeleteTracks() {
+    const ids = getSelectedValidIds();
+    if (!ids.length) return toast('削除する曲を選択してください');
+    if (!confirm(`選択中の ${ids.length}件 を端末のライブラリから完全に削除しますか？`)) return;
+
+    const idSet = new Set(ids);
+    const removedTracks = state.tracks.filter((t) => idSet.has(t.id));
+    state.tracks = state.tracks.filter((t) => !idSet.has(t.id));
+
+    for (const rm of removedTracks) {
+      URL.revokeObjectURL(rm.url);
+      await deleteTrackFromDB(rm.id);
+      delete state.lyricsMap[rm.id];
+    }
+
+    state.favorites = state.favorites.filter((id) => !idSet.has(id));
+    state.later = state.later.filter((id) => !idSet.has(id));
+    state.history = state.history.filter((id) => !idSet.has(id));
+    state.playlists.forEach((p) => { p.trackIds = p.trackIds.filter((id) => !idSet.has(id)); });
+
+    if (state.currentTrackId && idSet.has(state.currentTrackId)) {
+      mediaEl.pause();
+      state.currentTrackId = null;
+      $('btnPlayPause').textContent = '▶';
+      syncNativePlaybackState(false);
+    }
+
+    state.selectedIds.clear();
+    saveMeta(); renderAll(); updateBulkUI();
+    toast(`🗑️ ${removedTracks.length}件を一括削除しました`);
+  }
+
+  async function exportTracksAsZip(tracks, zipName = 'singing-time-list.zip') {
+    if (!tracks.length) return toast('書き出す曲がありません');
+    toast(`📦 ${tracks.length}曲をZIP化しています...`);
+    const zip = new JSZip(), used = new Set();
+    for (const t of tracks) {
+      let fn = t.fileName, i = 1;
+      while (used.has(fn)) fn = `${t.name}_${i++}.${t.ext}`;
+      used.add(fn); zip.file(fn, t.blob);
+      if (state.lyricsMap[t.id]) zip.file(`${stripExt(fn)}.lrc`, state.lyricsMap[t.id]);
+    }
+    const zb = await zip.generateAsync({ type: 'blob' });
+    await saveOrShareFile(zb, zipName, 'download');
   }
 
   // ==========================================
@@ -1115,20 +1271,16 @@
   }
 
   // ==========================================
-  // 統合ファイル読み込み（ZIP内親フォルダ名→自動プレイリスト作成対応）
+  // 統合ファイル読み込み（ZIP親フォルダ自動リスト作成対応）
   // ==========================================
   async function handleUnifiedFiles(fileList, opts = {}) {
     const files = Array.from(fileList || []);
     if (!files.length) return;
     const autoPlayNew = Boolean(opts.autoPlayNew);
 
-    let addedAudio = 0;
-    let addedVideo = 0;
-    let addedLyrics = 0;
-    let skipped = 0;
+    let addedAudio = 0, addedVideo = 0, addedLyrics = 0, skipped = 0;
     const touchedFolderPlaylists = new Set();
     const createdFolderPlaylists = new Set();
-
     const directLyricsByBase = {};
     const standaloneLyrics = [];
     const addedTracksInBatch = [];
@@ -1146,13 +1298,11 @@
       } else if (info.kind === 'audio' || info.kind === 'video') {
         const isVideo = info.kind === 'video';
         const typedBlob = (file.type && (file.type.startsWith('audio/') || file.type.startsWith('video/')))
-          ? file
-          : new Blob([file], { type: info.mime });
+          ? file : new Blob([file], { type: info.mime });
         const displayFileName = getExt(file.name) ? file.name : `${file.name}.${info.ext}`;
         const track = await registerTrack(typedBlob, displayFileName, info.ext, isVideo, '');
         addedTracksInBatch.push(track);
-        if (isVideo) addedVideo++;
-        else addedAudio++;
+        if (isVideo) addedVideo++; else addedAudio++;
       } else {
         skipped++;
       }
@@ -1170,7 +1320,6 @@
       return;
     }
 
-    // ZIPファイル展開：1つ上の親フォルダ名で自動的に名前付きリストを作成・追加
     for (const zfile of zipFiles) {
       toast(`📦 ${zfile.name} を展開中...`);
       try {
@@ -1180,9 +1329,7 @@
           return !f.dir && !norm.startsWith('__MACOSX/') && !norm.includes('/__MACOSX/');
         });
 
-        // 歌詞は「フルパス（拡張子なし）」と「ファイル名のみ」の両方で保持
-        const zipLyricsByFull = {};
-        const zipLyricsByBase = {};
+        const zipLyricsByFull = {}, zipLyricsByBase = {};
         for (const entry of entries) {
           const info = classifyMediaFile(entry.name, '');
           if (info.kind === 'lyric') {
@@ -1204,24 +1351,19 @@
           const sourceLabel = parentFolder ? `${zfile.name} / ${parentFolder}` : zfile.name;
 
           const track = await registerTrack(typedBlob, cleanName, info.ext, isVideo, sourceLabel);
-
-          // 同じフォルダの歌詞を優先して紐付け
           const fullKey = stripPathExtLower(entry.name);
           const baseKey = stripExt(cleanName).toLowerCase();
           if (zipLyricsByFull[fullKey]) state.lyricsMap[track.id] = zipLyricsByFull[fullKey];
           else if (zipLyricsByBase[baseKey]) state.lyricsMap[track.id] = zipLyricsByBase[baseKey];
           else if (directLyricsByBase[baseKey]) state.lyricsMap[track.id] = directLyricsByBase[baseKey];
 
-          // 曲の1つ上のフォルダが存在する場合、そのフォルダ名をリスト名にして自動登録
           if (state.autoPlaylistFromFolder && parentFolder) {
             const res = addTrackToFolderPlaylist(parentFolder, track.id);
             touchedFolderPlaylists.add(parentFolder);
             if (res.created) createdFolderPlaylists.add(parentFolder);
           }
-
           addedTracksInBatch.push(track);
-          if (isVideo) addedVideo++;
-          else addedAudio++;
+          if (isVideo) addedVideo++; else addedAudio++;
         }
       } catch (err) {
         console.error(err);
@@ -1231,17 +1373,13 @@
 
     const totalAdded = addedAudio + addedVideo;
     if (totalAdded > 0) {
-      saveMeta();
-      renderAll();
+      saveMeta(); renderAll();
       const parts = [];
       if (addedAudio > 0) parts.push(`音声${addedAudio}件`);
       if (addedVideo > 0) parts.push(`動画${addedVideo}件`);
       if (addedLyrics > 0) parts.push(`歌詞${addedLyrics}件`);
       if (touchedFolderPlaylists.size > 0) {
-        const listSummary = createdFolderPlaylists.size > 0
-          ? `📁リスト${createdFolderPlaylists.size}件自動作成`
-          : `📁既存リスト${touchedFolderPlaylists.size}件へ追加`;
-        parts.push(listSummary);
+        parts.push(createdFolderPlaylists.size > 0 ? `📁リスト${createdFolderPlaylists.size}件自動作成` : `📁既存リスト${touchedFolderPlaylists.size}件へ追加`);
       }
       if (skipped > 0) parts.push(`非対応${skipped}件スキップ`);
       toast(`✅ ${parts.join('・')}を読み込みました`);
@@ -1336,13 +1474,9 @@
     }
     await initAudioGraph();
     if (mediaEl.paused) {
-      await mediaEl.play();
-      $('btnPlayPause').textContent = '⏸';
-      syncNativePlaybackState(true);
+      await mediaEl.play(); $('btnPlayPause').textContent = '⏸'; syncNativePlaybackState(true);
     } else {
-      mediaEl.pause();
-      $('btnPlayPause').textContent = '▶';
-      syncNativePlaybackState(false);
+      mediaEl.pause(); $('btnPlayPause').textContent = '▶'; syncNativePlaybackState(false);
     }
   }
 
@@ -1612,21 +1746,6 @@
     }
   }
 
-  async function exportCurrentListAsZip() {
-    const list = getVisibleTracks();
-    if (!list.length) return toast('書き出す曲がありません');
-    toast(`📦 ${list.length}曲をZIP化しています...`);
-    const zip = new JSZip(), used = new Set();
-    for (const t of list) {
-      let fn = t.fileName, i = 1;
-      while (used.has(fn)) fn = `${t.name}_${i++}.${t.ext}`;
-      used.add(fn); zip.file(fn, t.blob);
-      if (state.lyricsMap[t.id]) zip.file(`${stripExt(fn)}.lrc`, state.lyricsMap[t.id]);
-    }
-    const zb = await zip.generateAsync({ type: 'blob' });
-    await saveOrShareFile(zb, 'singing-time-list.zip', 'download');
-  }
-
   function getVisibleTracks() {
     let base = getTracksByListKey(state.currentList);
     const q = $('searchInput').value.trim().toLowerCase();
@@ -1673,21 +1792,44 @@
     const pl = state.playlists.find((p) => p.id === key);
     $('currentListTitle').textContent = pl ? `📁 ${pl.name}` : (map[key] || '🎵 すべての曲');
     $('sidebar').classList.remove('open');
-    renderCustomPlaylists(); renderTrackList();
+    renderCustomPlaylists();
+    updateBulkUI();
+    renderTrackList();
   }
 
   function renderTrackList() {
     const list = getVisibleTracks();
     $('visibleCount').textContent = `${list.length} 件`;
     const box = $('trackListContainer'); box.innerHTML = '';
-    if (!list.length) { box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」、または他アプリの共有メニューから取り込めます。</p></div>'; return; }
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」、または他アプリの共有メニューから取り込めます。</p></div>';
+      return;
+    }
 
     list.forEach((track) => {
       const isP = !state.quiz.active && track.id === state.currentTrackId;
       const isF = state.favorites.includes(track.id), isL = state.later.includes(track.id);
-      const row = document.createElement('div'); row.className = `track-row ${isP ? 'playing' : ''}`;
+      const isSel = state.selectionMode && state.selectedIds.has(track.id);
+
+      const row = document.createElement('div');
+      row.className = `track-row ${isP ? 'playing' : ''} ${isSel ? 'selected' : ''}`;
+
+      const leftHtml = state.selectionMode
+        ? `<div class="track-check">${isSel ? '✓' : ''}</div>`
+        : `<div class="track-play-icon">${isP ? '🔊' : (track.isVideo ? '🎬' : '🎵')}</div>`;
+
+      const rightHtml = state.selectionMode
+        ? `<div class="track-actions"><span class="muted">${formatTime(track.duration)}</span></div>`
+        : `<div class="track-actions">
+            <button class="t-btn btn-fav ${isF ? 'active' : ''}">${isF ? '❤️' : '🤍'}</button>
+            <button class="t-btn btn-later ${isL ? 'active-later' : ''}">⏰</button>
+            <button class="t-btn btn-add-pl">➕</button>
+            <button class="t-btn btn-conv">📤</button>
+            <button class="t-btn btn-del">🗑️</button>
+          </div>`;
+
       row.innerHTML = `
-        <div class="track-play-icon">${isP ? '🔊' : (track.isVideo ? '🎬' : '🎵')}</div>
+        ${leftHtml}
         <div class="track-main">
           <div class="track-name">${escapeHtml(track.name)}</div>
           <div class="track-meta">
@@ -1696,20 +1838,41 @@
             <span>${formatTime(track.duration)}</span>
           </div>
         </div>
-        <div class="track-actions">
-          <button class="t-btn btn-fav ${isF ? 'active' : ''}">${isF ? '❤️' : '🤍'}</button>
-          <button class="t-btn btn-later ${isL ? 'active-later' : ''}">⏰</button>
-          <button class="t-btn btn-add-pl">➕</button>
-          <button class="t-btn btn-conv">📤</button>
-          <button class="t-btn btn-del">🗑️</button>
-        </div>`;
-      row.querySelector('.track-play-icon').onclick = () => playTrack(track.id);
-      row.querySelector('.track-main').onclick = () => playTrack(track.id);
-      row.querySelector('.btn-fav').onclick = () => toggleFavorite(track.id);
-      row.querySelector('.btn-later').onclick = () => toggleLater(track.id);
-      row.querySelector('.btn-add-pl').onclick = () => openAddToPlaylistModal(track.id);
-      row.querySelector('.btn-conv').onclick = () => { updateConvertSelect(track.id); switchTab('convert'); };
-      row.querySelector('.btn-del').onclick = () => deleteTrack(track.id);
+        ${rightHtml}`;
+
+      if (state.selectionMode) {
+        row.onclick = () => toggleTrackSelection(track.id);
+      } else {
+        // 通常時：長押しで複数選択モードへ自動移行
+        let pressTimer = null;
+        let longPressed = false;
+        const startPress = () => {
+          longPressed = false;
+          pressTimer = setTimeout(() => {
+            longPressed = true;
+            setSelectionMode(true, track.id);
+            toast('☑️ 複数選択モードにしました');
+          }, 520);
+        };
+        const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+
+        row.addEventListener('touchstart', startPress, { passive: true });
+        row.addEventListener('touchend', cancelPress);
+        row.addEventListener('touchmove', cancelPress);
+        row.addEventListener('touchcancel', cancelPress);
+        row.addEventListener('mousedown', startPress);
+        row.addEventListener('mouseup', cancelPress);
+        row.addEventListener('mouseleave', cancelPress);
+
+        row.querySelector('.track-play-icon').onclick = () => { if (!longPressed) playTrack(track.id); };
+        row.querySelector('.track-main').onclick = () => { if (!longPressed) playTrack(track.id); };
+        row.querySelector('.btn-fav').onclick = (e) => { e.stopPropagation(); toggleFavorite(track.id); };
+        row.querySelector('.btn-later').onclick = (e) => { e.stopPropagation(); toggleLater(track.id); };
+        row.querySelector('.btn-add-pl').onclick = (e) => { e.stopPropagation(); openAddToPlaylistModal([track.id]); };
+        row.querySelector('.btn-conv').onclick = (e) => { e.stopPropagation(); updateConvertSelect(track.id); switchTab('convert'); };
+        row.querySelector('.btn-del').onclick = (e) => { e.stopPropagation(); deleteTrack(track.id); };
+      }
+
       box.appendChild(row);
     });
   }
@@ -1751,6 +1914,8 @@
     if (idx === -1) return;
     const [rm] = state.tracks.splice(idx, 1);
     URL.revokeObjectURL(rm.url); await deleteTrackFromDB(id);
+    delete state.lyricsMap[id];
+    state.selectedIds.delete(id);
     state.favorites = state.favorites.filter((x) => x !== id);
     state.later = state.later.filter((x) => x !== id);
     state.history = state.history.filter((x) => x !== id);
@@ -1770,18 +1935,42 @@
     return pl;
   }
 
-  function openAddToPlaylistModal(trackId) {
-    state.modalTargetTrackId = trackId;
+  // 単曲・複数曲どちらでも使えるプレイリスト追加モーダル
+  function openAddToPlaylistModal(trackIds) {
+    const ids = Array.isArray(trackIds) ? trackIds : [trackIds];
+    if (!ids.length) return toast('曲を選択してください');
+    state.modalTargetTrackIds = ids;
+
+    const isBulk = ids.length > 1;
+    $('addToPlaylistTitle').textContent = isBulk ? `📋 ${ids.length}件をリストに追加` : '📋 リストに追加';
+
     const wrap = $('modalPlaylistOptions'); wrap.innerHTML = '';
-    if (!state.playlists.length) { wrap.innerHTML = '<p class="muted">まだリストがありません。</p>'; }
-    else {
+    if (!state.playlists.length) {
+      wrap.innerHTML = '<p class="muted">まだリストがありません。下のボタンから作成してください。</p>';
+    } else {
       state.playlists.forEach((pl) => {
-        const ex = pl.trackIds.includes(trackId);
+        const allIn = ids.every((id) => pl.trackIds.includes(id));
+        const someIn = !allIn && ids.some((id) => pl.trackIds.includes(id));
+        const icon = allIn ? '✅' : (someIn ? '☑️' : '➕');
         const btn = document.createElement('button'); btn.className = 'nav-item';
-        btn.innerHTML = `<span>${ex ? '✅' : '➕'} ${escapeHtml(pl.name)}</span><span class="count">${pl.trackIds.length}</span>`;
+        btn.innerHTML = `<span>${icon} ${escapeHtml(pl.name)}</span><span class="count">${pl.trackIds.length}</span>`;
         btn.onclick = () => {
-          pl.trackIds = ex ? pl.trackIds.filter((x) => x !== trackId) : [...pl.trackIds, trackId];
-          saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions(); openAddToPlaylistModal(trackId);
+          if (isBulk) {
+            if (allIn) {
+              pl.trackIds = pl.trackIds.filter((x) => !ids.includes(x));
+              toast(`「${pl.name}」から ${ids.length}件を外しました`);
+            } else {
+              pl.trackIds = [...new Set([...pl.trackIds, ...ids])];
+              toast(`📁 「${pl.name}」に ${ids.length}件を追加しました`);
+            }
+          } else {
+            const tid = ids[0];
+            pl.trackIds = pl.trackIds.includes(tid)
+              ? pl.trackIds.filter((x) => x !== tid)
+              : [...pl.trackIds, tid];
+          }
+          saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
+          openAddToPlaylistModal(ids);
         };
         wrap.appendChild(btn);
       });
@@ -1805,6 +1994,7 @@
   function renderAll() {
     updateCounts(); renderCustomPlaylists(); renderTrackList();
     updateConvertSelect(); updateStageQuickButtons(); updateQuizSourceOptions();
+    if (state.selectionMode) updateBulkUI();
   }
 
   function buildEqUI() {
@@ -1882,7 +2072,31 @@
     $('btnNewPlaylist').onclick = () => createNamedPlaylist();
     $('btnModalCreatePlaylist').onclick = () => {
       const pl = createNamedPlaylist();
-      if (pl && state.modalTargetTrackId) { pl.trackIds.push(state.modalTargetTrackId); saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions(); openAddToPlaylistModal(state.modalTargetTrackId); }
+      if (pl && state.modalTargetTrackIds.length) {
+        pl.trackIds = [...new Set([...pl.trackIds, ...state.modalTargetTrackIds])];
+        saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
+        toast(`📁 「${pl.name}」を作成して ${state.modalTargetTrackIds.length}件を追加しました`);
+        openAddToPlaylistModal(state.modalTargetTrackIds);
+      }
+    };
+
+    // 複数選択＆一括操作イベント
+    $('btnToggleSelectMode').onclick = () => setSelectionMode(!state.selectionMode);
+    $('btnBulkDone').onclick = () => setSelectionMode(false);
+    $('btnBulkSelectAll').onclick = () => bulkSelectAllVisible();
+    $('btnBulkSelectRange').onclick = () => bulkSelectRangeVisible();
+    $('btnBulkInvert').onclick = () => bulkInvertVisible();
+    $('btnBulkClear').onclick = () => { state.selectedIds.clear(); updateBulkUI(); renderTrackList(); };
+    $('btnBulkAddPlaylist').onclick = () => openAddToPlaylistModal(getSelectedValidIds());
+    $('btnBulkFav').onclick = () => bulkToggleFavorites();
+    $('btnBulkLater').onclick = () => bulkToggleLater();
+    $('btnBulkRemoveFromPl').onclick = () => bulkRemoveFromCurrentPlaylist();
+    $('btnBulkDelete').onclick = () => bulkDeleteTracks();
+    $('btnBulkExportZip').onclick = () => {
+      const ids = new Set(getSelectedValidIds());
+      const targets = state.tracks.filter((t) => ids.has(t.id));
+      if (!targets.length) return toast('ZIP保存する曲を選択してください');
+      exportTracksAsZip(targets, `singing-time-selected-${targets.length}.zip`);
     };
 
     // イントロドン
@@ -2005,9 +2219,9 @@
     $('btnConvertDownload').onclick = () => runConversion('download');
     $('btnConvertShare').onclick = () => runConversion('share');
     $('btnExtractToLibrary').onclick = () => runConversion('library');
-    $('btnExportZip').onclick = () => exportCurrentListAsZip();
-    $('searchInput').oninput = () => renderTrackList();
-    $('sortSelect').onchange = () => renderTrackList();
+    $('btnExportZip').onclick = () => exportTracksAsZip(getVisibleTracks(), 'singing-time-list.zip');
+    $('searchInput').oninput = () => { renderTrackList(); if (state.selectionMode) updateBulkUI(); };
+    $('sortSelect').onchange = () => { renderTrackList(); if (state.selectionMode) updateBulkUI(); };
 
     $('btnSleepTimer').onclick = () => $('sleepModal').classList.remove('hidden');
     document.querySelectorAll('.sleep-opt').forEach((b) => { b.onclick = () => setSleepTimer(b.dataset.min); });
@@ -2025,7 +2239,7 @@
     $('btnClearDb').onclick = async () => {
       if (!confirm('保存されている曲データを全削除しますか？')) return;
       await clearAllDB(); state.tracks.forEach((t) => URL.revokeObjectURL(t.url));
-      state.tracks = []; state.currentTrackId = null; mediaEl.pause();
+      state.tracks = []; state.currentTrackId = null; state.selectedIds.clear(); mediaEl.pause();
       if (nativeBridge && nativeBridge.stopBackgroundService) nativeBridge.stopBackgroundService();
       renderAll(); $('storageModal').classList.add('hidden');
     };
