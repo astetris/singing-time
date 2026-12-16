@@ -453,3 +453,58 @@ input[type="range"] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
   body { padding-bottom: calc(102px + env(safe-area-inset-bottom, 0px)); }
   .list-filters input { width: 135px; }
 }
+
+/* DEVICE_SCAN_CSS_START */
+.device-modal { max-width: 580px; }
+.device-perm-box {
+  text-align: center; padding: 24px 14px;
+  background: rgba(0,0,0,0.28); border: 1px dashed var(--cyan); border-radius: 12px;
+}
+.device-filter-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 8px;
+}
+.dev-select-bar {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-wrap: wrap; gap: 6px; padding: 7px 10px; border-radius: 10px;
+  background: rgba(255,255,255,0.04); border: 1px solid var(--border); margin-bottom: 8px;
+  font-size: 0.82rem;
+}
+.dev-list {
+  display: flex; flex-direction: column; gap: 6px;
+  max-height: 44vh; overflow-y: auto; padding-right: 2px;
+}
+.dev-row {
+  display: grid; grid-template-columns: 28px 1fr auto; align-items: center; gap: 9px;
+  padding: 8px 10px; border-radius: 10px; background: rgba(255,255,255,0.03);
+  border: 1px solid transparent; cursor: pointer; user-select: none;
+}
+.dev-row:hover { background: rgba(255,255,255,0.07); }
+.dev-row.selected {
+  background: linear-gradient(90deg, rgba(6,182,212,0.24), rgba(124,58,237,0.24));
+  border-color: var(--cyan);
+}
+.dev-row.imported { opacity: 0.72; }
+.dev-check {
+  width: 22px; height: 22px; border-radius: 6px;
+  border: 2px solid rgba(148,163,184,0.65); background: rgba(15,23,42,0.85);
+  display: grid; place-items: center; font-size: 0.82rem; font-weight: 900; color: #fff;
+}
+.dev-row.selected .dev-check {
+  background: linear-gradient(135deg, var(--cyan), var(--primary));
+  border-color: #67e8f9;
+}
+.dev-main { min-width: 0; }
+.dev-title {
+  font-size: 0.86rem; font-weight: 600;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.dev-meta {
+  font-size: 0.71rem; color: var(--muted);
+  display: flex; gap: 6px; flex-wrap: wrap; margin-top: 2px;
+}
+.dev-badge-done {
+  padding: 1px 6px; border-radius: 5px; font-size: 0.66rem; font-weight: 700;
+  background: rgba(16,185,129,0.22); color: #6ee7b7;
+}
+/* DEVICE_SCAN_CSS_END */

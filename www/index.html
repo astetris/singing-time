@@ -56,6 +56,7 @@
     <div class="header-actions">
       <button id="btnImportFiles" class="btn btn-primary" title="MP3 / AAC / MP4 / M4A / WAV / ZIP等を読み込み">🎵 曲・動画</button>
       <button id="btnImportZip" class="btn btn-secondary" title="ZIPや複数ファイルを一括読み込み">📦 ZIP</button>
+      <button id="btnDeviceScan" class="btn btn-secondary" title="スマホ内の音楽・動画を直接スキャン">📱 端末</button>
       <button id="btnSleepTimer" class="icon-btn" title="スリープタイマー">🌙<span id="sleepBadge" class="badge hidden"></span></button>
       <button id="btnExportZip" class="icon-btn" title="現在のリストをZIP保存">💾</button>
       <button id="btnStorageModal" class="icon-btn" title="設定・アップデート">⚙️</button>
@@ -687,6 +688,70 @@
       </div>
     </div>
   </div>
+
+  <!-- DEVICE_SCAN_MODAL_START -->
+  <div id="deviceScanModal" class="modal hidden">
+    <div class="modal-content modal-large device-modal">
+      <div class="modal-header">
+        <h3>📱 端末内メディアを直接読み取り</h3>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button id="btnDeviceRescan" class="mini-btn" title="再スキャン">🔄 再読込</button>
+          <button class="modal-close" data-close="deviceScanModal">✕</button>
+        </div>
+      </div>
+
+      <div id="devicePermBox" class="device-perm-box hidden">
+        <p class="muted" style="margin-bottom:10px;">端末内の音楽・動画ファイルを一覧表示するには、メディアへのアクセス許可が必要です。</p>
+        <button id="btnDeviceReqPerm" class="btn btn-primary">🔓 アクセスを許可してスキャン</button>
+      </div>
+
+      <div id="deviceBrowserWrap">
+        <div class="device-filter-bar">
+          <div class="quick-group">
+            <button class="chip-btn dev-type-chip active" data-devtype="all">すべて</button>
+            <button class="chip-btn dev-type-chip" data-devtype="audio">🎵 音声</button>
+            <button class="chip-btn dev-type-chip" data-devtype="video">🎬 動画</button>
+          </div>
+          <label class="checkbox-inline" style="margin-top:0;">
+            <input type="checkbox" id="devHideShortCheck" checked />
+            5秒未満を隠す
+          </label>
+        </div>
+
+        <div class="form-grid" style="margin:8px 0;">
+          <select id="devFolderSelect"></select>
+          <input type="search" id="devSearchInput" placeholder="🔍 曲名・フォルダ・歌手で検索..." />
+        </div>
+
+        <div class="dev-select-bar">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <strong id="devSelectedInfo" class="highlight-val">0件選択</strong>
+            <button id="btnDevSelectVisible" class="mini-btn">表示中を全選択</button>
+            <button id="btnDevSelectUnread" class="mini-btn">未読込のみ</button>
+            <button id="btnDevClearSel" class="mini-btn">解除</button>
+          </div>
+          <span id="devFoundCount" class="muted">0件</span>
+        </div>
+
+        <div id="devListContainer" class="dev-list">
+          <div class="empty-state"><p>スキャン待機中...</p></div>
+        </div>
+
+        <div id="devProgressWrap" class="progress-wrap hidden" style="margin-top:8px;">
+          <div class="progress-track">
+            <div id="devProgressBar" class="progress-fill"></div>
+          </div>
+          <span id="devProgressText" class="muted">読み込み中...</span>
+        </div>
+
+        <div class="modal-footer" style="justify-content:space-between; margin-top:12px;">
+          <button class="btn btn-secondary btn-sm" data-close="deviceScanModal">閉じる</button>
+          <button id="btnDevImportSelected" class="btn btn-primary">⬇️ 選択した曲を読み込む</button>
+        </div>
+      </div>
+    </div>
+  </div>
+<!-- DEVICE_SCAN_MODAL_END -->
 
   <script src="./app.js"></script>
 </body>

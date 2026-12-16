@@ -2376,5 +2376,322 @@
     await checkGithubUpdate(false);
   }
 
+  // === DEVICE_SCANNER_START ===
+  const devScan = {
+    items: [],
+    selectedUris: new Set(),
+    typeFilter: 'all',
+    importing: false
+  };
+
+  function isAlreadyInLibrary(item) {
+    const fnLower = String(item.fileName || '').toLowerCase();
+    return state.tracks.some((t) => {
+      if (t.deviceUri && t.deviceUri === item.uri) return true;
+      if (String(t.fileName || '').toLowerCase() === fnLower) {
+        if (!t.blob || !item.size) return true;
+        return Math.abs(t.blob.size - item.size) < 1024;
+      }
+      return false;
+    });
+  }
+
+  function getFilteredDeviceItems() {
+    const hideShort = $('devHideShortCheck') ? $('devHideShortCheck').checked : true;
+    const folder = $('devFolderSelect') ? $('devFolderSelect').value : '__all__';
+    const q = $('devSearchInput') ? $('devSearchInput').value.trim().toLowerCase() : '';
+
+    return devScan.items.filter((it) => {
+      if (devScan.typeFilter === 'audio' && it.isVideo) return false;
+      if (devScan.typeFilter === 'video' && !it.isVideo) return false;
+      if (hideShort && it.durationMs > 0 && it.durationMs < 5000) return false;
+      if (folder !== '__all__' && it.folder !== folder) return false;
+      if (q) {
+        const hay = `${it.title} ${it.fileName} ${it.artist} ${it.folder}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function populateDeviceFolders() {
+    const sel = $('devFolderSelect');
+    if (!sel) return;
+    const prev = sel.value || '__all__';
+    const counts = new Map();
+    devScan.items.forEach((it) => {
+      const f = it.folder || '端末フォルダ';
+      counts.set(f, (counts.get(f) || 0) + 1);
+    });
+    const sorted = [...counts.entries()].sort((a, b) => b[1] - a[1]);
+    sel.innerHTML = `<option value="__all__">📁 すべてのフォルダ (${devScan.items.length})</option>`;
+    sorted.forEach(([fname, cnt]) => {
+      const o = document.createElement('option');
+      o.value = fname;
+      o.textContent = `📁 ${fname} (${cnt})`;
+      sel.appendChild(o);
+    });
+    if ([...sel.options].some((o) => o.value === prev)) sel.value = prev;
+  }
+
+  function updateDeviceSelectionUI() {
+    const count = devScan.selectedUris.size;
+    if ($('devSelectedInfo')) $('devSelectedInfo').textContent = `${count}件選択`;
+    if ($('btnDevImportSelected')) {
+      $('btnDevImportSelected').textContent = count > 0
+        ? `⬇️ 選択した ${count}件 を読み込む`
+        : '⬇️ 選択した曲を読み込む';
+    }
+  }
+
+  function renderDeviceScanList() {
+    const list = getFilteredDeviceItems();
+    if ($('devFoundCount')) $('devFoundCount').textContent = `${list.length}件表示`;
+    const box = $('devListContainer');
+    if (!box) return;
+    box.innerHTML = '';
+
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state"><p>条件に一致する音楽・動画ファイルが見つかりませんでした。</p></div>';
+      updateDeviceSelectionUI();
+      return;
+    }
+
+    const frag = document.createDocumentFragment();
+    list.forEach((item) => {
+      const isSel = devScan.selectedUris.has(item.uri);
+      const imported = isAlreadyInLibrary(item);
+      const ext = getExt(item.fileName) || (item.isVideo ? 'mp4' : 'mp3');
+      const mb = (item.size / 1048576).toFixed(1);
+
+      const row = document.createElement('div');
+      row.className = `dev-row ${isSel ? 'selected' : ''} ${imported ? 'imported' : ''}`;
+      row.innerHTML = `
+        <div class="dev-check">${isSel ? '✓' : ''}</div>
+        <div class="dev-main">
+          <div class="dev-title">${item.isVideo ? '🎬' : '🎵'} ${escapeHtml(item.fileName)}</div>
+          <div class="dev-meta">
+            <span class="type-tag ${item.isVideo ? 'video' : ''}">${ext.toUpperCase()}</span>
+            ${imported ? '<span class="dev-badge-done">読込済</span>' : ''}
+            <span>📁 ${escapeHtml(item.folder || '端末')}</span>
+            <span>${formatTime((item.durationMs || 0) / 1000)}</span>
+            <span>${mb}MB</span>
+          </div>
+        </div>
+        <div class="muted">${item.artist ? escapeHtml(item.artist) : ''}</div>
+      `;
+      row.onclick = () => {
+        if (devScan.importing) return;
+        if (devScan.selectedUris.has(item.uri)) devScan.selectedUris.delete(item.uri);
+        else devScan.selectedUris.add(item.uri);
+        row.classList.toggle('selected', devScan.selectedUris.has(item.uri));
+        row.querySelector('.dev-check').textContent = devScan.selectedUris.has(item.uri) ? '✓' : '';
+        updateDeviceSelectionUI();
+      };
+      frag.appendChild(row);
+    });
+    box.appendChild(frag);
+    updateDeviceSelectionUI();
+  }
+
+  async function runDeviceMediaScan() {
+    if (!nativeBridge || !nativeBridge.scanDeviceMediaJson) {
+      toast('端末スキャンはAndroidアプリ版で利用できます（Web版は「🎵 曲・動画」から選択してください）');
+      return;
+    }
+
+    const hasPerm = nativeBridge.hasDeviceMediaPermission && nativeBridge.hasDeviceMediaPermission();
+    if (!hasPerm) {
+      $('devicePermBox').classList.remove('hidden');
+      $('deviceBrowserWrap').classList.add('hidden');
+      return;
+    }
+
+    $('devicePermBox').classList.add('hidden');
+    $('deviceBrowserWrap').classList.remove('hidden');
+    $('devListContainer').innerHTML = '<div class="empty-state"><p>🔍 端末内の音楽・動画をスキャン中...</p></div>';
+
+    await new Promise((r) => setTimeout(r, 30));
+    try {
+      const raw = nativeBridge.scanDeviceMediaJson();
+      const parsed = JSON.parse(raw || '{}');
+      if (parsed.error === 'NO_PERMISSION') {
+        $('devicePermBox').classList.remove('hidden');
+        $('deviceBrowserWrap').classList.add('hidden');
+        return;
+      }
+      if (parsed.error) throw new Error(parsed.error);
+
+      devScan.items = Array.isArray(parsed.items) ? parsed.items : [];
+      devScan.selectedUris.clear();
+      populateDeviceFolders();
+      renderDeviceScanList();
+      toast(`📱 端末内から ${devScan.items.length} 件のメディアを検出しました`);
+    } catch (e) {
+      console.error(e);
+      $('devListContainer').innerHTML = '<div class="empty-state"><p>❌ スキャンに失敗しました。権限を確認してください。</p></div>';
+    }
+  }
+
+  function decodeB64Local(b64) {
+    if (typeof base64ToUint8Array === 'function') return base64ToUint8Array(b64);
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+
+  async function importSelectedDeviceItems() {
+    if (devScan.importing) return;
+    const targets = devScan.items.filter((it) => devScan.selectedUris.has(it.uri));
+    if (!targets.length) return toast('読み込む曲・動画を選択してください');
+
+    devScan.importing = true;
+    $('btnDevImportSelected').disabled = true;
+    $('devProgressWrap').classList.remove('hidden');
+
+    let addedCount = 0;
+    const importedTracks = [];
+
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const item = targets[i];
+        const basePct = Math.round((i / targets.length) * 100);
+        $('devProgressBar').style.width = `${basePct}%`;
+        $('devProgressText').textContent = `読み込み中 (${i + 1} / ${targets.length}): ${item.fileName}`;
+
+        const chunks = [];
+        const chunkSize = 512 * 1024;
+        let offset = 0;
+        const totalSize = Math.max(1, item.size || 0);
+
+        while (offset < totalSize) {
+          const b64 = nativeBridge.readContentUriChunk(item.uri, offset, chunkSize);
+          if (!b64) break;
+          const bytes = decodeB64Local(b64);
+          chunks.push(bytes);
+          offset += bytes.length;
+          const innerPct = Math.round(((i + Math.min(1, offset / totalSize)) / targets.length) * 100);
+          $('devProgressBar').style.width = `${innerPct}%`;
+          await new Promise((r) => setTimeout(r, 0));
+        }
+
+        if (!chunks.length) continue;
+
+        const info = classifyMediaFile(item.fileName, item.mime);
+        const isVideo = info.kind === 'video' || Boolean(item.isVideo);
+        const ext = info.ext || (isVideo ? 'mp4' : 'mp3');
+        const mime = info.mime || item.mime || (isVideo ? 'video/mp4' : 'audio/mpeg');
+        const blob = new Blob(chunks, { type: mime });
+        const displayFileName = getExt(item.fileName) ? item.fileName : `${item.fileName}.${ext}`;
+
+        const track = await registerTrack(blob, displayFileName, ext, isVideo, `📱 ${item.folder || '端末'}`);
+        track.deviceUri = item.uri;
+        importedTracks.push(track);
+        addedCount++;
+      }
+
+      $('devProgressBar').style.width = '100%';
+      $('devProgressText').textContent = `完了: ${addedCount}件を読み込みました`;
+
+      if (addedCount > 0) {
+        saveMeta();
+        renderAll();
+        devScan.selectedUris.clear();
+        renderDeviceScanList();
+        toast(`✅ 端末から ${addedCount} 件を直接読み込みました！`);
+        $('deviceScanModal').classList.add('hidden');
+        if (!state.quiz.active && importedTracks.length > 0 && (!state.currentTrackId || importedTracks.length === 1)) {
+          switchTab('media');
+          playTrack(importedTracks[0].id);
+        }
+      } else {
+        toast('⚠️ ファイルを読み込めませんでした');
+      }
+    } catch (err) {
+      console.error(err);
+      toast(`❌ 読み込みエラー: ${err.message || err}`);
+    } finally {
+      devScan.importing = false;
+      $('btnDevImportSelected').disabled = false;
+      setTimeout(() => {
+        if ($('devProgressWrap')) $('devProgressWrap').classList.add('hidden');
+      }, 1200);
+    }
+  }
+
+  window.__onDeviceMediaPermission = (granted) => {
+    if (granted) {
+      toast('🔓 アクセスが許可されました！スキャンします');
+      runDeviceMediaScan();
+    } else {
+      toast('⚠️ アクセスが拒否されました。Androidの設定から権限を許可してください');
+    }
+  };
+
+  function initDeviceScanner() {
+    if ($('btnDeviceScan')) {
+      $('btnDeviceScan').onclick = () => {
+        if (!nativeBridge || !nativeBridge.scanDeviceMediaJson) {
+          toast('Androidアプリ版で使える機能です。「🎵 曲・動画」からファイルを選択してください');
+          $('fileInput').click();
+          return;
+        }
+        $('deviceScanModal').classList.remove('hidden');
+        runDeviceMediaScan();
+      };
+    }
+    if ($('btnDeviceReqPerm')) {
+      $('btnDeviceReqPerm').onclick = () => {
+        if (nativeBridge && nativeBridge.requestDeviceMediaPermission) {
+          nativeBridge.requestDeviceMediaPermission();
+        }
+      };
+    }
+    if ($('btnDeviceRescan')) {
+      $('btnDeviceRescan').onclick = () => runDeviceMediaScan();
+    }
+    document.querySelectorAll('.dev-type-chip').forEach((btn) => {
+      btn.onclick = () => {
+        devScan.typeFilter = btn.dataset.devtype;
+        document.querySelectorAll('.dev-type-chip').forEach((b) => b.classList.toggle('active', b === btn));
+        renderDeviceScanList();
+      };
+    });
+    if ($('devHideShortCheck')) $('devHideShortCheck').onchange = () => renderDeviceScanList();
+    if ($('devFolderSelect')) $('devFolderSelect').onchange = () => renderDeviceScanList();
+    if ($('devSearchInput')) $('devSearchInput').oninput = () => renderDeviceScanList();
+
+    if ($('btnDevSelectVisible')) {
+      $('btnDevSelectVisible').onclick = () => {
+        const list = getFilteredDeviceItems();
+        const allSel = list.length > 0 && list.every((it) => devScan.selectedUris.has(it.uri));
+        if (allSel) list.forEach((it) => devScan.selectedUris.delete(it.uri));
+        else list.forEach((it) => devScan.selectedUris.add(it.uri));
+        renderDeviceScanList();
+      };
+    }
+    if ($('btnDevSelectUnread')) {
+      $('btnDevSelectUnread').onclick = () => {
+        const list = getFilteredDeviceItems();
+        list.forEach((it) => {
+          if (!isAlreadyInLibrary(it)) devScan.selectedUris.add(it.uri);
+        });
+        renderDeviceScanList();
+      };
+    }
+    if ($('btnDevClearSel')) {
+      $('btnDevClearSel').onclick = () => {
+        devScan.selectedUris.clear();
+        renderDeviceScanList();
+      };
+    }
+    if ($('btnDevImportSelected')) {
+      $('btnDevImportSelected').onclick = () => importSelectedDeviceItems();
+    }
+  }
+  initDeviceScanner();
+  // === DEVICE_SCANNER_END ===
+
   boot();
 })();

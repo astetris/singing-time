@@ -3,6 +3,7 @@ package com.aste.singingtime;
 import android.Manifest;
 import android.content.ClipData;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
@@ -14,6 +15,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -24,6 +26,7 @@ import android.webkit.MimeTypeMap;
 import android.webkit.WebView;
 import android.widget.Toast;
 
+import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -40,6 +43,8 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.lang.ref.WeakReference;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -51,6 +56,7 @@ import java.util.UUID;
 public class MainActivity extends BridgeActivity {
     private static final int REQ_MIC_PERMISSION = 1001;
     private static final int REQ_NOTIF_PERMISSION = 1002;
+    private static final int REQ_MEDIA_PERMISSION = 1003;
     private static WeakReference<MainActivity> instanceRef;
 
     private final Map<String, File> pendingFiles = new HashMap<>();
@@ -128,6 +134,131 @@ public class MainActivity extends BridgeActivity {
         }
 
         handleIncomingIntent(getIntent());
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == REQ_MEDIA_PERMISSION) {
+            boolean granted = checkDeviceMediaPermissionInternal();
+            runOnUiThread(() -> {
+                if (getBridge() != null && getBridge().getWebView() != null) {
+                    getBridge().getWebView().evaluateJavascript(
+                            "window.__onDeviceMediaPermission && window.__onDeviceMediaPermission(" + granted + ");",
+                            null
+                    );
+                }
+            });
+        }
+    }
+
+    private boolean checkDeviceMediaPermissionInternal() {
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean audioOk = ContextCompat.checkSelfPermission(this, "android.permission.READ_MEDIA_AUDIO")
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean videoOk = ContextCompat.checkSelfPermission(this, "android.permission.READ_MEDIA_VIDEO")
+                    == PackageManager.PERMISSION_GRANTED;
+            boolean selectedOk = Build.VERSION.SDK_INT >= 34 &&
+                    ContextCompat.checkSelfPermission(this, "android.permission.READ_MEDIA_VISUAL_USER_SELECTED")
+                            == PackageManager.PERMISSION_GRANTED;
+            return audioOk || videoOk || selectedOk;
+        }
+        return ContextCompat.checkSelfPermission(this, Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private String extractFolderFromPath(String relPath, String absPath) {
+        String p = (relPath != null && !relPath.trim().isEmpty()) ? relPath.trim() : "";
+        if (!p.isEmpty()) {
+            p = p.replace('\\', '/');
+            while (p.endsWith("/")) p = p.substring(0, p.length() - 1);
+            if (!p.isEmpty()) {
+                int idx = p.lastIndexOf('/');
+                return idx >= 0 ? p.substring(idx + 1) : p;
+            }
+        }
+        if (absPath != null && !absPath.trim().isEmpty()) {
+            File parent = new File(absPath).getParentFile();
+            if (parent != null && parent.getName() != null && !parent.getName().isEmpty()) {
+                return parent.getName();
+            }
+        }
+        return "端末フォルダ";
+    }
+
+    private void queryMediaStore(Uri collectionUri, boolean isVideo, JSONArray outArr, int limit) {
+        List<String> projList = new ArrayList<>();
+        projList.add(MediaStore.MediaColumns._ID);
+        projList.add(MediaStore.MediaColumns.DISPLAY_NAME);
+        projList.add(MediaStore.MediaColumns.TITLE);
+        projList.add(MediaStore.MediaColumns.SIZE);
+        projList.add(MediaStore.MediaColumns.MIME_TYPE);
+        projList.add(MediaStore.MediaColumns.DATE_ADDED);
+        projList.add(MediaStore.MediaColumns.DURATION);
+        if (!isVideo) {
+            projList.add(MediaStore.Audio.AudioColumns.ARTIST);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projList.add(MediaStore.MediaColumns.RELATIVE_PATH);
+        } else {
+            projList.add(MediaStore.MediaColumns.DATA);
+        }
+
+        String[] projection = projList.toArray(new String[0]);
+        String sortOrder = MediaStore.MediaColumns.DATE_ADDED + " DESC";
+
+        try (Cursor c = getContentResolver().query(collectionUri, projection, null, null, sortOrder)) {
+            if (c == null) return;
+            int idxId = c.getColumnIndex(MediaStore.MediaColumns._ID);
+            int idxName = c.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int idxTitle = c.getColumnIndex(MediaStore.MediaColumns.TITLE);
+            int idxSize = c.getColumnIndex(MediaStore.MediaColumns.SIZE);
+            int idxMime = c.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+            int idxDate = c.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED);
+            int idxDur = c.getColumnIndex(MediaStore.MediaColumns.DURATION);
+            int idxArtist = !isVideo ? c.getColumnIndex(MediaStore.Audio.AudioColumns.ARTIST) : -1;
+            int idxRel = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                    ? c.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH) : -1;
+            int idxData = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q
+                    ? c.getColumnIndex(MediaStore.MediaColumns.DATA) : -1;
+
+            int count = 0;
+            while (c.moveToNext() && count < limit) {
+                long id = idxId >= 0 ? c.getLong(idxId) : -1;
+                if (id < 0) continue;
+                long size = idxSize >= 0 ? c.getLong(idxSize) : 0L;
+                if (size <= 0L) continue;
+
+                String displayName = idxName >= 0 ? c.getString(idxName) : null;
+                String title = idxTitle >= 0 ? c.getString(idxTitle) : null;
+                String mime = idxMime >= 0 ? c.getString(idxMime) : "";
+                long durMs = idxDur >= 0 ? c.getLong(idxDur) : 0L;
+                long dateAdded = idxDate >= 0 ? c.getLong(idxDate) : 0L;
+                String artist = (idxArtist >= 0 && c.getString(idxArtist) != null) ? c.getString(idxArtist) : "";
+                if ("<unknown>".equalsIgnoreCase(artist)) artist = "";
+                String relPath = idxRel >= 0 ? c.getString(idxRel) : "";
+                String absPath = idxData >= 0 ? c.getString(idxData) : "";
+
+                if (displayName == null || displayName.trim().isEmpty()) {
+                    displayName = (title != null && !title.trim().isEmpty()) ? title.trim() : ("media_" + id);
+                }
+
+                Uri contentUri = ContentUris.withAppendedId(collectionUri, id);
+                JSONObject obj = new JSONObject();
+                obj.put("uri", contentUri.toString());
+                obj.put("fileName", displayName);
+                obj.put("title", (title != null && !title.trim().isEmpty()) ? title.trim() : displayName);
+                obj.put("artist", artist);
+                obj.put("folder", extractFolderFromPath(relPath, absPath));
+                obj.put("mime", mime != null ? mime : "");
+                obj.put("isVideo", isVideo);
+                obj.put("durationMs", Math.max(0L, durMs));
+                obj.put("size", size);
+                obj.put("dateAdded", dateAdded);
+                outArr.put(obj);
+                count++;
+            }
+        } catch (Exception ignored) {}
     }
 
     @Override
@@ -301,6 +432,104 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public void notifyWebReady() {
             webReady = true;
+        }
+
+        @JavascriptInterface
+        public boolean hasDeviceMediaPermission() {
+            return checkDeviceMediaPermissionInternal();
+        }
+
+        @JavascriptInterface
+        public void requestDeviceMediaPermission() {
+            runOnUiThread(() -> {
+                if (Build.VERSION.SDK_INT >= 33) {
+                    ActivityCompat.requestPermissions(
+                            MainActivity.this,
+                            new String[]{
+                                    "android.permission.READ_MEDIA_AUDIO",
+                                    "android.permission.READ_MEDIA_VIDEO"
+                            },
+                            REQ_MEDIA_PERMISSION
+                    );
+                } else {
+                    ActivityCompat.requestPermissions(
+                            MainActivity.this,
+                            new String[]{Manifest.permission.READ_EXTERNAL_STORAGE},
+                            REQ_MEDIA_PERMISSION
+                    );
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public String scanDeviceMediaJson() {
+            if (!checkDeviceMediaPermissionInternal()) {
+                return "{\"error\":\"NO_PERMISSION\",\"items\":[]}";
+            }
+            try {
+                JSONArray items = new JSONArray();
+                queryMediaStore(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, false, items, 1500);
+                queryMediaStore(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, items, 600);
+                JSONObject res = new JSONObject();
+                res.put("error", "");
+                res.put("items", items);
+                return res.toString();
+            } catch (Exception e) {
+                return "{\"error\":\"" + String.valueOf(e.getMessage()).replace("\"", "'") + "\",\"items\":[]}";
+            }
+        }
+
+        @JavascriptInterface
+        public String readContentUriChunk(String uriString, long offset, int length) {
+            if (uriString == null || uriString.isEmpty() || offset < 0 || length <= 0) return "";
+            Uri uri = Uri.parse(uriString);
+            // 1) FileChannelによる高速ランダムアクセス読み込み
+            try (ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r")) {
+                if (pfd != null) {
+                    try (FileInputStream fis = new FileInputStream(pfd.getFileDescriptor())) {
+                        FileChannel ch = fis.getChannel();
+                        long fileSize = ch.size();
+                        if (offset >= fileSize) return "";
+                        int toRead = (int) Math.min(length, fileSize - offset);
+                        ByteBuffer bb = ByteBuffer.allocate(toRead);
+                        ch.position(offset);
+                        int totalRead = 0;
+                        while (totalRead < toRead) {
+                            int r = ch.read(bb);
+                            if (r <= 0) break;
+                            totalRead += r;
+                        }
+                        if (totalRead <= 0) return "";
+                        return Base64.encodeToString(bb.array(), 0, totalRead, Base64.NO_WRAP);
+                    }
+                }
+            } catch (Exception ignored) {}
+
+            // 2) ストリームによるフォールバック読み込み
+            try (InputStream in = getContentResolver().openInputStream(uri)) {
+                if (in == null) return "";
+                long skipped = 0;
+                while (skipped < offset) {
+                    long s = in.skip(offset - skipped);
+                    if (s <= 0) {
+                        if (in.read() < 0) return "";
+                        skipped++;
+                    } else {
+                        skipped += s;
+                    }
+                }
+                byte[] buf = new byte[length];
+                int totalRead = 0;
+                while (totalRead < length) {
+                    int r = in.read(buf, totalRead, length - totalRead);
+                    if (r <= 0) break;
+                    totalRead += r;
+                }
+                if (totalRead <= 0) return "";
+                return Base64.encodeToString(buf, 0, totalRead, Base64.NO_WRAP);
+            } catch (Exception e) {
+                return "";
+            }
         }
 
         @JavascriptInterface
