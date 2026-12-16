@@ -508,3 +508,14 @@ input[type="range"] { width: 100%; accent-color: var(--cyan); cursor: pointer; }
   background: rgba(16,185,129,0.22); color: #6ee7b7;
 }
 /* DEVICE_SCAN_CSS_END */
+
+/* IMPORT_PLAYLIST_MODAL_CSS_START */
+.import-pl-modal { max-width: 460px; }
+.import-pl-quick-row {
+  display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+}
+.import-pl-new-row {
+  display: grid; grid-template-columns: 1fr auto; gap: 6px; align-items: center;
+  margin-bottom: 6px;
+}
+/* IMPORT_PLAYLIST_MODAL_CSS_END */
