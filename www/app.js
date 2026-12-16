@@ -132,24 +132,66 @@
   const canvas = $('visualizerCanvas');
   const ctx2d = canvas.getContext('2d');
 
-  // ネイティブ連携
+  // ネイティブ連携（通知シークバー＆ウィジェット進捗バー双方向同期）
+  let lastWidgetSyncMs = 0;
+
+  function getMediaTimesMs(track) {
+    const posMs = isFinite(mediaEl.currentTime) ? Math.max(0, Math.round(mediaEl.currentTime * 1000)) : 0;
+    const rawDur = (isFinite(mediaEl.duration) && mediaEl.duration > 0) ? mediaEl.duration : (track ? track.duration : 0);
+    const durMs = isFinite(rawDur) && rawDur > 0 ? Math.round(rawDur * 1000) : 0;
+    return { posMs, durMs };
+  }
+
   function syncNativePlaybackState(forceIsPlaying = null) {
-    if (!nativeBridge || !nativeBridge.updatePlaybackState) return;
+    if (!nativeBridge) return;
     if (state.quiz.active && !state.quiz.revealed) {
-      try { nativeBridge.updatePlaybackState('🎮 イントロドン出題中...', 'この曲は何でしょう？', !mediaEl.paused); } catch {}
+      try {
+        if (nativeBridge.updatePlaybackStateFull) {
+          nativeBridge.updatePlaybackStateFull('🎮 イントロドン出題中...', 'この曲は何でしょう？', !mediaEl.paused, 0, 0, 1.0);
+        } else if (nativeBridge.updatePlaybackState) {
+          nativeBridge.updatePlaybackState('🎮 イントロドン出題中...', 'この曲は何でしょう？', !mediaEl.paused);
+        }
+      } catch {}
       return;
     }
     const track = state.tracks.find((t) => t.id === state.currentTrackId);
     const title = track ? track.name : 'シンギング タイム';
     const sub = track ? `${track.ext.toUpperCase()} • ${track.sourceZip || 'ライブラリ'}` : 'タップして音楽を再生';
     const playing = forceIsPlaying !== null ? forceIsPlaying : (!mediaEl.paused && Boolean(track));
-    try { nativeBridge.updatePlaybackState(title, sub, playing); } catch {}
+    const { posMs, durMs } = getMediaTimesMs(track);
+    const rate = state.speed || 1.0;
+
+    try {
+      if (nativeBridge.updatePlaybackStateFull) {
+        nativeBridge.updatePlaybackStateFull(title, sub, playing, posMs, durMs, rate);
+      } else if (nativeBridge.updatePlaybackState) {
+        nativeBridge.updatePlaybackState(title, sub, playing);
+      }
+      lastWidgetSyncMs = Date.now();
+    } catch {}
+  }
+
+  function syncWidgetProgressThrottled(force = false) {
+    if (!nativeBridge || !nativeBridge.updateWidgetProgress) return;
+    if (state.quiz.active) return;
+    const now = Date.now();
+    if (!force && now - lastWidgetSyncMs < 1000) return;
+    lastWidgetSyncMs = now;
+    const track = state.tracks.find((t) => t.id === state.currentTrackId);
+    if (!track) return;
+    const { posMs, durMs } = getMediaTimesMs(track);
+    try {
+      nativeBridge.updateWidgetProgress(posMs, durMs, !mediaEl.paused);
+    } catch {}
   }
 
   window.__onNativeMediaCommand = (cmd) => {
     if (state.quiz.active) return;
     if (cmd === 'playPause') togglePlay();
-    else if (cmd === 'pause') {
+    else if (cmd === 'play') {
+      if (!state.currentTrackId) togglePlay();
+      else if (mediaEl.paused) togglePlay();
+    } else if (cmd === 'pause') {
       if (!mediaEl.paused) {
         mediaEl.pause();
         $('btnPlayPause').textContent = '▶';
@@ -157,6 +199,16 @@
       }
     } else if (cmd === 'next') playNext(false);
     else if (cmd === 'prev') playPrev();
+  };
+
+  window.__onNativeSeekMs = (posMs) => {
+    if (state.quiz.active) return;
+    if (!isFinite(mediaEl.duration) || mediaEl.duration <= 0) return;
+    const targetSec = Math.max(0, Math.min(mediaEl.duration, Number(posMs) / 1000));
+    mediaEl.currentTime = targetSec;
+    $('currentTime').textContent = formatTime(targetSec);
+    $('seekBar').value = (targetSec / mediaEl.duration) * 100;
+    syncWidgetProgressThrottled(true);
   };
 
   function base64ToUint8Array(b64) {
@@ -1218,6 +1270,7 @@
     mediaEl.playbackRate = state.speed;
     if ('preservesPitch' in mediaEl) mediaEl.preservesPitch = state.preservesPitch;
     if ('webkitPreservesPitch' in mediaEl) mediaEl.webkitPreservesPitch = state.preservesPitch;
+    if (state.currentTrackId && !state.quiz.active) syncNativePlaybackState();
   }
 
   async function toggleMic() {
@@ -1452,7 +1505,7 @@
       syncNativePlaybackState(false);
     }
 
-    if ('mediaSession' in navigator) {
+    if (!nativeBridge && 'mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
         title: track.name,
         artist: track.sourceZip || 'シンギング タイム',
@@ -2156,8 +2209,18 @@
       $('currentTime').textContent = formatTime(mediaEl.currentTime);
       $('totalTime').textContent = formatTime(mediaEl.duration);
       $('seekBar').value = (mediaEl.currentTime / mediaEl.duration) * 100;
-      if (state.loopA !== null && state.loopB !== null && mediaEl.currentTime >= state.loopB) mediaEl.currentTime = state.loopA;
+      if (state.loopA !== null && state.loopB !== null && mediaEl.currentTime >= state.loopB) {
+        mediaEl.currentTime = state.loopA;
+        syncNativePlaybackState();
+      }
       syncLyricsHighlight(mediaEl.currentTime);
+      syncWidgetProgressThrottled(false);
+    };
+    mediaEl.onloadedmetadata = () => {
+      if (!state.quiz.active && state.currentTrackId) syncNativePlaybackState();
+    };
+    mediaEl.onseeked = () => {
+      if (!state.quiz.active && state.currentTrackId) syncNativePlaybackState();
     };
     mediaEl.onended = () => {
       if (state.quiz.active) { $('quizStatusIcon').classList.remove('playing'); return; }

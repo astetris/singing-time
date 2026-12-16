@@ -10,6 +10,8 @@ import android.content.SharedPreferences;
 import android.os.Build;
 import android.widget.RemoteViews;
 
+import java.util.Locale;
+
 public class SingingTimeWidgetProvider extends AppWidgetProvider {
     public static final String PREF_NAME = "singing_time_widget_state";
     public static final String ACTION_WIDGET_PREV = "com.aste.singingtime.WIDGET_PREV";
@@ -61,11 +63,21 @@ public class SingingTimeWidgetProvider extends AppWidgetProvider {
         String title = prefs.getString("title", "シンギング タイム");
         String sub = prefs.getString("sub", "タップして音楽を再生");
         boolean isPlaying = prefs.getBoolean("isPlaying", false);
+        long posMs = Math.max(0L, prefs.getLong("positionMs", 0L));
+        long durMs = Math.max(0L, prefs.getLong("durationMs", 0L));
+
+        int progress = 0;
+        if (durMs > 0L) {
+            progress = (int) Math.min(1000L, Math.max(0L, (posMs * 1000L) / durMs));
+        }
 
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_singing_time);
         views.setTextViewText(R.id.widget_title, title);
         views.setTextViewText(R.id.widget_sub, isPlaying ? ("♪ 再生中 • " + sub) : sub);
         views.setTextViewText(R.id.widget_btn_play, isPlaying ? "⏸" : "▶");
+        views.setProgressBar(R.id.widget_progress, 1000, progress, false);
+        views.setTextViewText(R.id.widget_time_cur, formatMs(posMs));
+        views.setTextViewText(R.id.widget_time_total, formatMs(durMs));
 
         int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -82,6 +94,14 @@ public class SingingTimeWidgetProvider extends AppWidgetProvider {
         views.setOnClickPendingIntent(R.id.widget_btn_next, broadcastPi(context, ACTION_WIDGET_NEXT, 13, piFlags));
 
         mgr.updateAppWidget(appWidgetId, views);
+    }
+
+    private static String formatMs(long ms) {
+        if (ms <= 0L) return "0:00";
+        long totalSec = ms / 1000L;
+        long m = totalSec / 60L;
+        long s = totalSec % 60L;
+        return String.format(Locale.US, "%d:%02d", m, s);
     }
 
     private static PendingIntent broadcastPi(Context context, String action, int reqCode, int flags) {

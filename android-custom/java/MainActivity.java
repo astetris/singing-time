@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.PowerManager;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
 import android.util.Base64;
@@ -91,6 +92,20 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    public static void dispatchSeekMs(long posMs) {
+        MainActivity act = instanceRef != null ? instanceRef.get() : null;
+        if (act == null) return;
+        long safePos = Math.max(0L, posMs);
+        act.runOnUiThread(() -> {
+            if (act.getBridge() != null && act.getBridge().getWebView() != null) {
+                act.getBridge().getWebView().evaluateJavascript(
+                        "window.__onNativeSeekMs && window.__onNativeSeekMs(" + safePos + ");",
+                        null
+                );
+            }
+        });
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -125,7 +140,6 @@ public class MainActivity extends BridgeActivity {
     @SuppressWarnings("deprecation")
     private void handleIncomingIntent(Intent intent) {
         if (intent == null) return;
-        // 履歴（タスク一覧）からの再起動時は過去の共有Intentを再処理しない
         if ((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
 
         String action = intent.getAction();
@@ -145,7 +159,6 @@ public class MainActivity extends BridgeActivity {
             return;
         }
 
-        // 一部アプリは ClipData 側に URI を入れるためフォールバック取得
         if (uris.isEmpty() && intent.getClipData() != null) {
             ClipData clip = intent.getClipData();
             for (int i = 0; i < clip.getItemCount(); i++) {
@@ -156,7 +169,6 @@ public class MainActivity extends BridgeActivity {
 
         if (uris.isEmpty()) return;
 
-        // 再処理防止のためIntentを通常状態へ戻す
         String fallbackType = intent.getType();
         intent.setAction(Intent.ACTION_MAIN);
         intent.setData(null);
@@ -191,11 +203,7 @@ public class MainActivity extends BridgeActivity {
 
                     if (outFile.length() > 0) {
                         incomingFiles.put(id, new IncomingFileItem(
-                                id,
-                                outFile,
-                                displayName,
-                                mime != null ? mime : "",
-                                outFile.length()
+                                id, outFile, displayName, mime != null ? mime : "", outFile.length()
                         ));
                         anyAdded = true;
                     } else {
@@ -235,7 +243,6 @@ public class MainActivity extends BridgeActivity {
         }
         name = name.trim();
 
-        // 拡張子が付いていない場合のみMIMEタイプから補完
         if (!name.contains(".") && mime != null && !mime.isEmpty()) {
             String ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime.toLowerCase());
             if (ext == null || ext.isEmpty()) {
@@ -358,14 +365,24 @@ public class MainActivity extends BridgeActivity {
 
         @JavascriptInterface
         public void updatePlaybackState(String title, String sub, boolean isPlaying) {
+            updatePlaybackStateFull(title, sub, isPlaying, 0L, 0L, 1.0f);
+        }
+
+        @JavascriptInterface
+        public void updatePlaybackStateFull(String title, String sub, boolean isPlaying, long positionMs, long durationMs, float playbackRate) {
             String safeTitle = (title == null || title.isEmpty()) ? "シンギング タイム" : title;
             String safeSub = (sub == null || sub.isEmpty()) ? "Singing Time" : sub;
+            long safePos = Math.max(0L, positionMs);
+            long safeDur = Math.max(0L, durationMs);
+            float safeRate = playbackRate > 0.1f ? playbackRate : 1.0f;
 
             SharedPreferences prefs = getSharedPreferences(SingingTimeWidgetProvider.PREF_NAME, Context.MODE_PRIVATE);
             prefs.edit()
                     .putString("title", safeTitle)
                     .putString("sub", safeSub)
                     .putBoolean("isPlaying", isPlaying)
+                    .putLong("positionMs", safePos)
+                    .putLong("durationMs", safeDur)
                     .apply();
             SingingTimeWidgetProvider.updateAllWidgets(MainActivity.this);
 
@@ -374,6 +391,9 @@ public class MainActivity extends BridgeActivity {
             svc.putExtra("title", safeTitle);
             svc.putExtra("sub", safeSub);
             svc.putExtra("isPlaying", isPlaying);
+            svc.putExtra("positionMs", safePos);
+            svc.putExtra("durationMs", safeDur);
+            svc.putExtra("playbackRate", safeRate);
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     startForegroundService(svc);
@@ -381,6 +401,25 @@ public class MainActivity extends BridgeActivity {
                     startService(svc);
                 }
             } catch (Exception ignored) {}
+        }
+
+        @JavascriptInterface
+        public void updateWidgetProgress(long positionMs, long durationMs, boolean isPlaying) {
+            long safePos = Math.max(0L, positionMs);
+            long safeDur = Math.max(0L, durationMs);
+
+            SharedPreferences prefs = getSharedPreferences(SingingTimeWidgetProvider.PREF_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                    .putLong("positionMs", safePos)
+                    .putLong("durationMs", safeDur)
+                    .putBoolean("isPlaying", isPlaying)
+                    .apply();
+
+            PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+            boolean interactive = (pm == null) || pm.isInteractive();
+            if (interactive) {
+                SingingTimeWidgetProvider.updateAllWidgets(MainActivity.this);
+            }
         }
 
         @JavascriptInterface

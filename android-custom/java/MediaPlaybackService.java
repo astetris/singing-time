@@ -12,7 +12,11 @@ import android.content.IntentFilter;
 import android.content.pm.ServiceInfo;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.drawable.Icon;
 import android.media.AudioManager;
+import android.media.MediaMetadata;
+import android.media.session.MediaSession;
+import android.media.session.PlaybackState;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -30,9 +34,15 @@ public class MediaPlaybackService extends Service {
     public static final String ACTION_CMD_STOP = "com.aste.singingtime.CMD_STOP";
 
     public static volatile boolean isPlayingNow = false;
+    private static volatile MediaPlaybackService activeInstance;
 
     private String currentTitle = "シンギング タイム";
     private String currentSub = "バックグラウンド再生待機中";
+    private long currentPositionMs = 0L;
+    private long currentDurationMs = 0L;
+    private float currentPlaybackRate = 1.0f;
+
+    private MediaSession mediaSession;
     private PowerManager.WakeLock wakeLock;
     private boolean noisyRegistered = false;
 
@@ -45,10 +55,57 @@ public class MediaPlaybackService extends Service {
         }
     };
 
+    public static void syncPositionLight(long posMs, long durMs, boolean playing) {
+        MediaPlaybackService svc = activeInstance;
+        if (svc == null) return;
+        svc.currentPositionMs = Math.max(0L, posMs);
+        if (durMs >= 0L) svc.currentDurationMs = durMs;
+        isPlayingNow = playing;
+        svc.updateMediaSessionStateOnly();
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
+        activeInstance = this;
         createChannel();
+
+        mediaSession = new MediaSession(this, "SingingTimeMediaSession");
+        mediaSession.setCallback(new MediaSession.Callback() {
+            @Override
+            public void onPlay() {
+                MainActivity.dispatchMediaCommand("play");
+            }
+
+            @Override
+            public void onPause() {
+                MainActivity.dispatchMediaCommand("pause");
+            }
+
+            @Override
+            public void onSkipToNext() {
+                MainActivity.dispatchMediaCommand("next");
+            }
+
+            @Override
+            public void onSkipToPrevious() {
+                MainActivity.dispatchMediaCommand("prev");
+            }
+
+            @Override
+            public void onSeekTo(long pos) {
+                currentPositionMs = Math.max(0L, pos);
+                updateMediaSessionStateOnly();
+                MainActivity.dispatchSeekMs(currentPositionMs);
+            }
+
+            @Override
+            public void onStop() {
+                MainActivity.dispatchMediaCommand("pause");
+            }
+        });
+        mediaSession.setActive(true);
+
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         if (pm != null) {
             wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "SingingTime::BgPlaybackLock");
@@ -89,12 +146,20 @@ public class MediaPlaybackService extends Service {
         if (intent.hasExtra("title")) currentTitle = intent.getStringExtra("title");
         if (intent.hasExtra("sub")) currentSub = intent.getStringExtra("sub");
         isPlayingNow = intent.getBooleanExtra("isPlaying", isPlayingNow);
+        if (intent.hasExtra("positionMs")) currentPositionMs = Math.max(0L, intent.getLongExtra("positionMs", 0L));
+        if (intent.hasExtra("durationMs")) currentDurationMs = Math.max(0L, intent.getLongExtra("durationMs", 0L));
+        if (intent.hasExtra("playbackRate")) {
+            float rate = intent.getFloatExtra("playbackRate", 1.0f);
+            currentPlaybackRate = rate > 0.1f ? rate : 1.0f;
+        }
 
         if (isPlayingNow) {
             acquireWakeLock();
         } else {
             releaseWakeLock();
         }
+
+        updateMediaSessionMetadataAndState();
 
         Notification notif = buildNotification();
         try {
@@ -111,6 +176,46 @@ public class MediaPlaybackService extends Service {
         return START_STICKY;
     }
 
+    private void updateMediaSessionMetadataAndState() {
+        if (mediaSession == null) return;
+        String safeTitle = currentTitle != null ? currentTitle : "シンギング タイム";
+        String safeSub = currentSub != null ? currentSub : "Singing Time";
+        Bitmap albumArt = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+
+        MediaMetadata.Builder meta = new MediaMetadata.Builder()
+                .putString(MediaMetadata.METADATA_KEY_TITLE, safeTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, safeSub)
+                .putBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART, albumArt);
+        if (currentDurationMs > 0L) {
+            meta.putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs);
+        } else {
+            meta.putLong(MediaMetadata.METADATA_KEY_DURATION, -1L);
+        }
+        mediaSession.setMetadata(meta.build());
+        updateMediaSessionStateOnly();
+    }
+
+    private void updateMediaSessionStateOnly() {
+        if (mediaSession == null) return;
+        long actions = PlaybackState.ACTION_PLAY
+                | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE
+                | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+                | PlaybackState.ACTION_SKIP_TO_NEXT
+                | PlaybackState.ACTION_STOP;
+        if (currentDurationMs > 0L) {
+            actions |= PlaybackState.ACTION_SEEK_TO;
+        }
+        int pbState = isPlayingNow ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
+        float speed = isPlayingNow ? currentPlaybackRate : 0.0f;
+
+        PlaybackState state = new PlaybackState.Builder()
+                .setActions(actions)
+                .setState(pbState, Math.max(0L, currentPositionMs), speed)
+                .build();
+        mediaSession.setPlaybackState(state);
+    }
+
     private Notification buildNotification() {
         int piFlags = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
                 ? PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
@@ -125,25 +230,54 @@ public class MediaPlaybackService extends Service {
         PendingIntent nextPi = servicePendingIntent(ACTION_CMD_NEXT, 3, piFlags);
 
         Bitmap largeIcon = BitmapFactory.decodeResource(getResources(), R.mipmap.ic_launcher);
+        String safeTitle = currentTitle != null ? currentTitle : "シンギング タイム";
+        String safeSub = currentSub != null ? currentSub : (isPlayingNow ? "再生中" : "一時停止中");
         String playLabel = isPlayingNow ? "一時停止" : "再生";
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Action prevAction = new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_media_prev), "前へ", prevPi).build();
+            Notification.Action playAction = new Notification.Action.Builder(
+                    Icon.createWithResource(this, isPlayingNow ? R.drawable.ic_media_pause : R.drawable.ic_media_play),
+                    playLabel, playPi).build();
+            Notification.Action nextAction = new Notification.Action.Builder(
+                    Icon.createWithResource(this, R.drawable.ic_media_next), "次へ", nextPi).build();
+
+            Notification.MediaStyle style = new Notification.MediaStyle()
+                    .setShowActionsInCompactView(0, 1, 2);
+            if (mediaSession != null) {
+                style.setMediaSession(mediaSession.getSessionToken());
+            }
+
+            return new Notification.Builder(this, CHANNEL_ID)
+                    .setSmallIcon(R.drawable.ic_stat_music)
+                    .setLargeIcon(largeIcon)
+                    .setContentTitle(safeTitle)
+                    .setContentText(safeSub)
+                    .setContentIntent(contentPi)
+                    .setOngoing(isPlayingNow)
+                    .setOnlyAlertOnce(true)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
+                    .addAction(prevAction)
+                    .addAction(playAction)
+                    .addAction(nextAction)
+                    .setStyle(style)
+                    .build();
+        }
 
         return new NotificationCompat.Builder(this, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_stat_music)
                 .setLargeIcon(largeIcon)
-                .setContentTitle(currentTitle != null ? currentTitle : "シンギング タイム")
-                .setContentText(currentSub != null ? currentSub : (isPlayingNow ? "再生中" : "一時停止中"))
+                .setContentTitle(safeTitle)
+                .setContentText(safeSub)
                 .setContentIntent(contentPi)
                 .setOngoing(isPlayingNow)
                 .setOnlyAlertOnce(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
                 .setPriority(NotificationCompat.PRIORITY_LOW)
-                .addAction(android.R.drawable.ic_media_previous, "前へ", prevPi)
-                .addAction(
-                        isPlayingNow ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                        playLabel,
-                        playPi
-                )
-                .addAction(android.R.drawable.ic_media_next, "次へ", nextPi)
+                .addAction(R.drawable.ic_media_prev, "前へ", prevPi)
+                .addAction(isPlayingNow ? R.drawable.ic_media_pause : R.drawable.ic_media_play, playLabel, playPi)
+                .addAction(R.drawable.ic_media_next, "次へ", nextPi)
                 .build();
     }
 
@@ -160,7 +294,7 @@ public class MediaPlaybackService extends Service {
                     "音楽再生コントロール",
                     NotificationManager.IMPORTANCE_LOW
             );
-            ch.setDescription("バックグラウンド連続再生の通知と操作ボタン");
+            ch.setDescription("バックグラウンド連続再生のメディアコントロールとシークバー");
             ch.setShowBadge(false);
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm != null) nm.createNotificationChannel(ch);
@@ -185,8 +319,16 @@ public class MediaPlaybackService extends Service {
 
     @Override
     public void onDestroy() {
+        activeInstance = null;
         isPlayingNow = false;
         releaseWakeLock();
+        if (mediaSession != null) {
+            try {
+                mediaSession.setActive(false);
+                mediaSession.release();
+            } catch (Exception ignored) {}
+            mediaSession = null;
+        }
         if (noisyRegistered) {
             try { unregisterReceiver(noisyReceiver); } catch (Exception ignored) {}
             noisyRegistered = false;
