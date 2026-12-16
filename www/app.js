@@ -702,6 +702,11 @@
     if (listKey === 'later') return state.tracks.filter((t) => state.later.includes(t.id));
     if (listKey === 'videos') return state.tracks.filter((t) => t.isVideo);
     if (listKey === 'history') return state.history.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean);
+    if (listKey === 'unlisted') {
+      const listedIds = new Set();
+      state.playlists.forEach((p) => p.trackIds.forEach((id) => listedIds.add(id)));
+      return state.tracks.filter((t) => !listedIds.has(t.id));
+    }
     const pl = state.playlists.find((p) => p.id === listKey);
     return pl ? pl.trackIds.map((id) => state.tracks.find((t) => t.id === id)).filter(Boolean) : [];
   }
@@ -714,7 +719,8 @@
       { id: 'all', label: `🎵 すべての曲 (${state.tracks.length}曲)` },
       { id: 'favorites', label: `❤️ お気に入り (${state.tracks.filter((t) => state.favorites.includes(t.id)).length}曲)` },
       { id: 'later', label: `⏰ 後で聴く (${state.tracks.filter((t) => state.later.includes(t.id)).length}曲)` },
-      { id: 'videos', label: `🎬 動画のみ (${state.tracks.filter((t) => t.isVideo).length}曲)` }
+      { id: 'videos', label: `🎬 動画のみ (${state.tracks.filter((t) => t.isVideo).length}曲)` },
+      { id: 'unlisted', label: `📂 未分類 (${getTracksByListKey('unlisted').length}曲)` }
     ];
     defaults.forEach((d) => {
       const o = document.createElement('option');
@@ -1816,6 +1822,7 @@
     $('count-later').textContent = state.tracks.filter((t) => state.later.includes(t.id)).length;
     $('count-videos').textContent = state.tracks.filter((t) => t.isVideo).length;
     $('count-history').textContent = state.history.filter((id) => state.tracks.some((t) => t.id === id)).length;
+    if ($('count-unlisted')) $('count-unlisted').textContent = getTracksByListKey('unlisted').length;
   }
 
   function renderCustomPlaylists() {
@@ -1841,7 +1848,7 @@
   function selectList(key) {
     state.currentList = key;
     document.querySelectorAll('.sidebar .nav-item').forEach((el) => el.classList.toggle('active', el.dataset.list === key));
-    const map = { all:'🎵 すべての曲', favorites:'❤️ お気に入り', later:'⏰ 後で聴く', videos:'🎬 動画のみ', history:'🕒 再生履歴' };
+    const map = { all:'🎵 すべての曲', favorites:'❤️ お気に入り', later:'⏰ 後で聴く', videos:'🎬 動画のみ', history:'🕒 再生履歴', unlisted:'📂 未分類（リスト未登録）' };
     const pl = state.playlists.find((p) => p.id === key);
     $('currentListTitle').textContent = pl ? `📁 ${pl.name}` : (map[key] || '🎵 すべての曲');
     $('sidebar').classList.remove('open');
@@ -1855,7 +1862,10 @@
     $('visibleCount').textContent = `${list.length} 件`;
     const box = $('trackListContainer'); box.innerHTML = '';
     if (!list.length) {
-      box.innerHTML = '<div class="empty-state"><p>表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」、または他アプリの共有メニューから取り込めます。</p></div>';
+      const emptyMsg = state.currentList === 'unlisted'
+        ? '🎉 未分類の曲はありません（すべての曲が名前付きリストに登録済みです）'
+        : '表示できる曲がありません。「🎵 曲・動画」や「📦 ZIP」、または他アプリの共有メニューから取り込めます。';
+      box.innerHTML = `<div class="empty-state"><p>${emptyMsg}</p></div>`;
       return;
     }
 
@@ -1984,7 +1994,7 @@
     const name = prompt('新しいリスト名を入力してください');
     if (!name || !name.trim()) return null;
     const pl = { id: genId('pl'), name: name.trim(), trackIds: [] };
-    state.playlists.push(pl); saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
+    state.playlists.push(pl); saveMeta(); updateCounts(); renderCustomPlaylists(); renderTrackList(); updateQuizSourceOptions(); if (state.selectionMode) updateBulkUI();
     return pl;
   }
 
@@ -2022,7 +2032,7 @@
               ? pl.trackIds.filter((x) => x !== tid)
               : [...pl.trackIds, tid];
           }
-          saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
+          saveMeta(); updateCounts(); renderCustomPlaylists(); renderTrackList(); updateQuizSourceOptions(); if (state.selectionMode) updateBulkUI();
           openAddToPlaylistModal(ids);
         };
         wrap.appendChild(btn);
@@ -2127,7 +2137,7 @@
       const pl = createNamedPlaylist();
       if (pl && state.modalTargetTrackIds.length) {
         pl.trackIds = [...new Set([...pl.trackIds, ...state.modalTargetTrackIds])];
-        saveMeta(); renderCustomPlaylists(); updateQuizSourceOptions();
+        saveMeta(); updateCounts(); renderCustomPlaylists(); renderTrackList(); updateQuizSourceOptions(); if (state.selectionMode) updateBulkUI();
         toast(`📁 「${pl.name}」を作成して ${state.modalTargetTrackIds.length}件を追加しました`);
         openAddToPlaylistModal(state.modalTargetTrackIds);
       }
