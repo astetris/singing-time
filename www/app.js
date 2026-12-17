@@ -209,7 +209,7 @@
     mediaEl.currentTime = targetSec;
     $('currentTime').textContent = formatTime(targetSec);
     $('seekBar').value = (targetSec / mediaEl.duration) * 100;
-    syncWidgetProgressThrottled(true);
+    syncNativePlaybackState();
   };
 
   function base64ToUint8Array(b64) {

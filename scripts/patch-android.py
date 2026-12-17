@@ -121,6 +121,8 @@ components_xml = (
     '                <action android:name="com.aste.singingtime.WIDGET_PREV" />\n'
     '                <action android:name="com.aste.singingtime.WIDGET_PLAY_PAUSE" />\n'
     '                <action android:name="com.aste.singingtime.WIDGET_NEXT" />\n'
+    '                <action android:name="com.aste.singingtime.WIDGET_SEEK_PCT" />\n'
+    '                <action android:name="com.aste.singingtime.WIDGET_SEEK_REL" />\n'
     '            </intent-filter>\n'
     '            <meta-data\n'
     '                android:name="android.appwidget.provider"\n'

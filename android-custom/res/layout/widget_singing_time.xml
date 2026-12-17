@@ -6,10 +6,10 @@
     android:background="@drawable/widget_bg"
     android:gravity="center_vertical"
     android:orientation="vertical"
-    android:paddingLeft="12dp"
+    android:paddingLeft="11dp"
     android:paddingRight="10dp"
-    android:paddingTop="7dp"
-    android:paddingBottom="7dp">
+    android:paddingTop="6dp"
+    android:paddingBottom="5dp">
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -19,8 +19,8 @@
 
         <ImageView
             android:id="@+id/widget_icon"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
+            android:layout_width="36dp"
+            android:layout_height="36dp"
             android:contentDescription="Singing Time"
             android:src="@mipmap/ic_launcher_round" />
 
@@ -91,40 +91,210 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
+        android:layout_height="24dp"
+        android:layout_marginTop="3dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
+
+        <TextView
+            android:id="@+id/widget_btn_rew"
+            android:layout_width="26dp"
+            android:layout_height="22dp"
+            android:gravity="center"
+            android:text="⏪"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/widget_time_cur"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:minWidth="28dp"
+            android:minWidth="26dp"
             android:text="0:00"
             android:textColor="#CBD5E1"
             android:textSize="10sp" />
 
-        <ProgressBar
-            android:id="@+id/widget_progress"
-            style="?android:attr/progressBarStyleHorizontal"
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="5dp"
-            android:layout_marginLeft="6dp"
-            android:layout_marginRight="6dp"
-            android:layout_weight="1"
-            android:max="1000"
-            android:progress="0"
-            android:progressDrawable="@drawable/widget_progress" />
+            android:layout_height="24dp"
+            android:layout_marginLeft="5dp"
+            android:layout_marginRight="5dp"
+            android:layout_weight="1">
+
+            <ProgressBar
+                android:id="@+id/widget_progress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="7dp"
+                android:layout_gravity="center_vertical"
+                android:max="1000"
+                android:progress="0"
+                android:progressDrawable="@drawable/widget_progress" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:orientation="horizontal">
+                <TextView
+                    android:id="@+id/widget_seek_0"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_1"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_2"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_3"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_4"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_5"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_6"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_7"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_8"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_9"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_10"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_11"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_12"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_13"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_14"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_15"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_16"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_17"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_18"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+                <TextView
+                    android:id="@+id/widget_seek_19"
+                    android:layout_width="0dp"
+                    android:layout_height="match_parent"
+                    android:layout_weight="1"
+                    android:background="@android:color/transparent"
+                    android:text="" />
+            </LinearLayout>
+        </FrameLayout>
 
         <TextView
             android:id="@+id/widget_time_total"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:gravity="end"
-            android:minWidth="28dp"
+            android:minWidth="26dp"
             android:text="0:00"
             android:textColor="#94A3B8"
             android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/widget_btn_fwd"
+            android:layout_width="26dp"
+            android:layout_height="22dp"
+            android:gravity="center"
+            android:text="⏩"
+            android:textColor="#E2E8F0"
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>
